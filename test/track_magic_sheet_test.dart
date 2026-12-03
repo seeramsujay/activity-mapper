@@ -96,7 +96,7 @@ void main() {
       expect(find.text('Quick Share GPX File'), findsOneWidget);
       expect(find.text('Export Multi-Format Hub'), findsOneWidget);
       // Strava upload is a network feature: only offered in the colab flavor.
-      expect(find.text('Upload to Strava'), findsNothing);
+      expect(find.text('Send to Strava'), findsNothing);
       expect(find.text('Delete Activity'), findsOneWidget);
 
       // Tap 'CONTINUE RUN' inside the sheet
