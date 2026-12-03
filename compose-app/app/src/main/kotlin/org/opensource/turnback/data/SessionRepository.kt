@@ -70,16 +70,21 @@ class SessionRepository(private val db: TrackDatabase) {
 
     /** Splits into [parts] equal-distance sessions. Returns the new ids. */
     suspend fun saveDistanceSplit(source: Session, parts: Int): List<Long> = io {
-        TrackEditor.splitByDistance(db.getPoints(source.id), parts).map { part ->
-            val active = Geo.activeDurationMs(part)
-            db.insertCompletedSession(source, part, (active / 1000).toInt(), active)
+        val split = TrackEditor.splitByDistance(db.getPoints(source.id), parts)
+        // All parts or none: a failure part-way must not leave a partial split behind.
+        db.inTransaction {
+            split.map { part ->
+                val active = Geo.activeDurationMs(part)
+                db.insertCompletedSession(source, part, (active / 1000).toInt(), active)
+            }
         }
     }.also { notifyChanged() }
 
     /** Splits into [chunkMinutes]-minute sessions. Returns the new ids. */
     suspend fun saveTimeSplit(source: Session, chunkMinutes: Int): List<Long> = io {
-        TrackEditor.splitByTime(db.getPoints(source.id), chunkMinutes * 60_000L).map { part ->
-            db.insertCompletedSession(source, part, chunkMinutes * 60, Geo.activeDurationMs(part))
+        val split = TrackEditor.splitByTime(db.getPoints(source.id), chunkMinutes * 60_000L)
+        db.inTransaction {
+            split.map { part -> db.insertCompletedSession(source, part, chunkMinutes * 60, Geo.activeDurationMs(part)) }
         }
     }.also { notifyChanged() }
 

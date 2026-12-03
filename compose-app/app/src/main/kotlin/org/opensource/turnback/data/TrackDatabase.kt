@@ -204,6 +204,9 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
      * Writes a new completed session and its points in one transaction (crop, merge, split).
      * [activeElapsedMs] is the edited track's active time (pauses excluded), not its time span.
      */
+    /** Runs [block] in one transaction: nested inserts commit together or not at all. */
+    fun <T> inTransaction(block: () -> T): T = writableDatabase.transaction { block() }
+
     fun insertCompletedSession(template: Session, points: List<TrackPoint>, targetDurationSeconds: Int, activeElapsedMs: Long): Long {
         return writableDatabase.transaction {
             val start = points.firstOrNull()?.timestamp ?: template.startTime
