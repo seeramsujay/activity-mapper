@@ -11,6 +11,7 @@ datastore = "1.2.1"
 coroutines = "1.10.2"
 serializationJson = "1.11.0"
 playServicesLocation = "21.3.0"
+coreLocationAltitude = "1.0.1"
 junit = "4.13.2"
 
 [libraries]
@@ -31,6 +32,7 @@ kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serializationJson" }
 play-services-location = { group = "com.google.android.gms", name = "play-services-location", version.ref = "playServicesLocation" }
+androidx-core-location-altitude = { group = "androidx.core", name = "core-location-altitude", version.ref = "coreLocationAltitude" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

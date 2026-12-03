@@ -12,13 +12,16 @@ import android.content.pm.ServiceInfo
 import android.location.Location
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.edit
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.core.location.LocationCompat
+import androidx.core.location.altitude.AltitudeConverterCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -40,11 +43,13 @@ import java.util.Locale
  *
  * - Location foreground service + partial wake lock; keeps logging with the screen off.
  * - Accuracy gate, stop detection (slow polling while resting), Kalman smoothing, sea-level
- *   altitude, minimum-distance filter - all from Settings via [TrackingConfig].
- * - Distance is measured between stored (filtered) points and continues from the session's
- *   last stored point, so the live total always equals a total rebuilt from the database.
+ *   altitude (AndroidX geoid model), minimum-distance filter - all from [TrackingConfig].
+ * - Every start opens a new recording segment; distance is measured between stored points of
+ *   the same segment, exactly as [Geo.trackDistanceMeters] rebuilds it from the database.
  * - Fires the turn-back alarm from a timer tick too, so it sounds without fresh GPS fixes.
- * - START_STICKY: after the OS kills the process it resumes the persisted session.
+ * - Restart rule: the workout clock keeps running while the process is dead (the user is still
+ *   out). Both Android's sticky restart and [SessionController.restore] resume from the same
+ *   persisted segment start, so they agree on elapsed time.
  *
  * Start/stop it through [SessionController], never directly.
  */
@@ -52,6 +57,7 @@ class TrackingService : Service() {
 
     companion object {
         private const val ACTION_START = "org.opensource.turnback.action.START"
+        private const val ACTION_RESTORE = "org.opensource.turnback.action.RESTORE"
         private const val EXTRA_SESSION_ID = "session_id"
         private const val EXTRA_ELAPSED_BASE_MS = "elapsed_base_ms"
         private const val EXTRA_CONFIG = "config"
@@ -71,6 +77,13 @@ class TrackingService : Service() {
                 putExtra(EXTRA_CONFIG, config.encode())
             }
 
+        /** Resumes the persisted segment of [sessionId] (same as a sticky restart). */
+        fun restoreIntent(context: Context): Intent = Intent(context, TrackingService::class.java).apply { action = ACTION_RESTORE }
+
+        /** True if a persisted, not-yet-stopped segment exists for [sessionId]. */
+        fun hasPersistedState(context: Context, sessionId: Long): Boolean =
+            context.getSharedPreferences(PREFS, MODE_PRIVATE).getLong("session_id", -1) == sessionId
+
         @Volatile
         var isRunning = false
             private set
@@ -78,19 +91,24 @@ class TrackingService : Service() {
 
     private lateinit var db: TrackDatabase
     private lateinit var fused: FusedLocationProviderClient
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    // Fixes are processed off the main thread: altitude conversion and database writes block.
+    private val fixThread = HandlerThread("TurnBack-GPS").apply { start() }
+    private val fixHandler = Handler(fixThread.looper)
     private val kalman = KalmanFilter()
     private var wakeLock: PowerManager.WakeLock? = null
     private var callback: LocationCallback? = null
 
-    private var sessionId = -1L
-    private var activity = ActivityType.RUN
-    private var targetSeconds = 0
-    private var bufferPct = TurnBackMath.DEFAULT_BUFFER_PCT
-    private var config = TrackingConfig()
-    private var elapsedBaseMs = 0L
-    private var segmentStartWallMs = 0L
+    @Volatile private var sessionId = -1L
+    @Volatile private var activity = ActivityType.RUN
+    @Volatile private var targetSeconds = 0
+    @Volatile private var bufferPct = TurnBackMath.DEFAULT_BUFFER_PCT
+    @Volatile private var config = TrackingConfig()
+    @Volatile private var elapsedBaseMs = 0L
+    @Volatile private var segmentStartWallMs = 0L
+    @Volatile private var segment = 0
 
+    // Fix-thread state
     private var lastFix: Location? = null
     private var lastStored: TrackPoint? = null
     private var lastAltitude = 0.0
@@ -107,7 +125,7 @@ class TrackingService : Service() {
                 ticksSinceSave = 0
                 db.saveActiveElapsed(sessionId, activeElapsedMs())
             }
-            handler.postDelayed(this, TICK_MS)
+            mainHandler.postDelayed(this, TICK_MS)
         }
     }
 
@@ -120,6 +138,14 @@ class TrackingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // startForegroundService() obliges a startForeground() call before any stopSelf(),
+        // or the app crashes. Go foreground first; validate afterwards.
+        if (!startInForeground()) {
+            clearState()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val restored = if (intent?.action == ACTION_START) {
             sessionId = intent.getLongExtra(EXTRA_SESSION_ID, -1)
             elapsedBaseMs = intent.getLongExtra(EXTRA_ELAPSED_BASE_MS, 0).coerceAtLeast(0)
@@ -127,35 +153,35 @@ class TrackingService : Service() {
             segmentStartWallMs = System.currentTimeMillis()
             true
         } else {
-            // START_STICKY restart after the process was killed.
+            // ACTION_RESTORE or a START_STICKY restart after the process was killed.
             restoreState()
         }
 
         val session = if (restored && sessionId >= 0) db.getSession(sessionId) else null
         if (session == null || session.status != SessionStatus.ACTIVE) {
             clearState()
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
         activity = session.activityType
         targetSeconds = session.targetDurationSeconds
         bufferPct = session.safetyBufferPct
-
-        if (!startInForeground()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        segment = db.maxSegment(sessionId) + 1
         persistState()
         acquireWakeLock()
 
         // Rebuild live state from the database, so a restart or reopened HUD shows the whole track.
         val points = db.getPoints(sessionId)
-        lastStored = points.lastOrNull()
-        lastAltitude = lastStored?.altitude ?: 0.0
-        lastFix = null
-        restingFixes = 0
-        stationaryMode = false
-        kalman.reset()
+        fixHandler.post {
+            // New segment: the first fix after a (re)start adds no distance from the old point.
+            lastStored = null
+            lastAltitude = points.lastOrNull()?.altitude ?: 0.0
+            lastFix = null
+            restingFixes = 0
+            stationaryMode = false
+            kalman.reset()
+        }
         val turnIndex = session.turnBackTriggeredAt?.let { at -> points.indexOfLast { it.timestamp <= at }.coerceAtLeast(0) }
         LiveTracking.set(
             LiveState(
@@ -168,7 +194,7 @@ class TrackingService : Service() {
                 segmentStartWallMs = segmentStartWallMs,
                 distanceMeters = Geo.trackDistanceMeters(points),
                 track = points.map { it.lat to it.lng },
-                lastPoint = lastStored,
+                lastPoint = points.lastOrNull(),
                 turnIndex = turnIndex,
                 gpsStatus = "Waiting for GPS",
             ),
@@ -176,20 +202,25 @@ class TrackingService : Service() {
 
         requestUpdates(config.intervalMs)
         isRunning = true
-        handler.removeCallbacks(tick)
-        handler.postDelayed(tick, TICK_MS)
+        mainHandler.removeCallbacks(tick)
+        mainHandler.postDelayed(tick, TICK_MS)
         return START_STICKY
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(tick)
+        mainHandler.removeCallbacks(tick)
         callback?.let { fused.removeLocationUpdates(it) }
-        if (isRunning && sessionId >= 0) runCatching { db.saveActiveElapsed(sessionId, activeElapsedMs()) }
-        wakeLock?.takeIf { it.isHeld }?.release()
-        // Explicit stop (pause/finish): don't resurrect this session on a sticky restart.
-        clearState()
+        fixThread.quitSafely()
+        val wasRunning = isRunning
         isRunning = false
-        LiveTracking.update { if (it.sessionId == sessionId) it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = activeElapsedMs()) else it }
+        if (wasRunning && sessionId >= 0) runCatching { db.saveActiveElapsed(sessionId, activeElapsedMs()) }
+        wakeLock?.takeIf { it.isHeld }?.release()
+        // Explicit stop (pause/finish): don't resurrect this session on a restart.
+        clearState()
+        if (wasRunning) {
+            val elapsed = activeElapsedMs()
+            LiveTracking.update { if (it.sessionId == sessionId) it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = elapsed) else it }
+        }
         super.onDestroy()
     }
 
@@ -213,10 +244,12 @@ class TrackingService : Service() {
             }
         }
         callback = cb
-        fused.requestLocationUpdates(request, cb, Looper.getMainLooper())
+        fused.requestLocationUpdates(request, cb, fixThread.looper)
     }
 
+    /** Runs on the fix thread. */
     private fun onFix(location: Location) {
+        if (!isRunning) return
         if (location.hasAccuracy() && location.accuracy > config.maxAccuracyMeters) return
 
         val prev = lastFix
@@ -238,29 +271,22 @@ class TrackingService : Service() {
         }
 
         val (lat, lng) = kalman.filter(location.latitude, location.longitude, location.accuracy.toDouble(), location.time, speed)
+        val point = TrackPoint(location.time, lat, lng, seaLevelAltitude(location), location.accuracy.toDouble(), speed, segment)
 
         val previous = lastStored
-        val step = previous?.let { Geo.distanceMeters(it.lat, it.lng, lat, lng) } ?: 0.0
-        if (previous != null && config.minDistanceMeters > 0 && step < config.minDistanceMeters) {
+        if (previous != null && config.minDistanceMeters > 0 &&
+            Geo.distanceMeters(previous.lat, previous.lng, lat, lng) < config.minDistanceMeters
+        ) {
             checkTurnBack()
             return
         }
 
-        val altitude = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude() -> location.mslAltitudeMeters
-            location.hasAltitude() -> GeoidHelper.ellipsoidalToMsl(location.altitude, location.latitude, location.longitude)
-            else -> lastAltitude
-        }
-        lastAltitude = altitude
-
-        val point = TrackPoint(location.time, lat, lng, altitude, location.accuracy.toDouble(), speed)
         db.insertPoint(sessionId, point)
         lastStored = point
-
-        val counted = previous != null && Geo.countsTowardDistance(speed, step)
+        val added = previous?.let { Geo.stepMeters(it, point) } ?: 0.0
         LiveTracking.update {
             it.copy(
-                distanceMeters = it.distanceMeters + if (counted) step else 0.0,
+                distanceMeters = it.distanceMeters + added,
                 track = it.track + (lat to lng),
                 lastPoint = point,
                 gpsStatus = if (stationaryMode) "GPS power save (stopped)" else "GPS active",
@@ -269,16 +295,31 @@ class TrackingService : Service() {
         checkTurnBack()
     }
 
+    /**
+     * Mean-sea-level altitude. Uses the platform value when present, else the AndroidX geoid
+     * model (offline, all API levels). Falls back to the previous value when a fix has no altitude.
+     */
+    private fun seaLevelAltitude(location: Location): Double {
+        if (!location.hasAltitude()) return lastAltitude
+        if (!LocationCompat.hasMslAltitude(location)) {
+            runCatching { AltitudeConverterCompat.addMslAltitudeToLocation(this, location) }
+        }
+        val altitude = if (LocationCompat.hasMslAltitude(location)) LocationCompat.getMslAltitudeMeters(location) else location.altitude
+        lastAltitude = altitude
+        return altitude
+    }
+
     // -----------------------------------------------------------------------------------------
     // Turn-back alarm
     // -----------------------------------------------------------------------------------------
 
+    /** Called from both the tick (main thread) and fixes (fix thread). */
+    @Synchronized
     private fun checkTurnBack() {
-        val state = LiveTracking.state.value
-        if (state.turnBackAlerted) return
+        if (LiveTracking.state.value.turnBackAlerted) return
         if (!TurnBackMath.isTurnBackDue(activeElapsedMs(), targetSeconds, bufferPct, activity)) return
         // The flag is per session in the database: a restarted service never alarms twice.
-        val claimed = db.claimTurnBack(sessionId, System.currentTimeMillis())
+        val claimed = runCatching { db.claimTurnBack(sessionId, System.currentTimeMillis()) }.getOrElse { return }
         LiveTracking.update { it.copy(turnIndex = (it.track.size - 1).coerceAtLeast(0)) }
         if (claimed) {
             TurnBackAlert.fire(this, activity, config.audioAlarms, config.hapticAlarms, config.autoPauseMusic)
@@ -291,9 +332,14 @@ class TrackingService : Service() {
     // -----------------------------------------------------------------------------------------
 
     private fun startInForeground(): Boolean {
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!granted) return false
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            // Still satisfy the startForegroundService() contract (as a plain foreground
+            // notification) so stopping below cannot crash; SessionController checks the
+            // permission before starting, so this is only reached if it was revoked meanwhile.
+            runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0) }
+            return false
+        }
         return runCatching {
             // ServiceCompat passes the location type on API 29+ and omits it on older versions.
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)

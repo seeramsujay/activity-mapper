@@ -1,5 +1,6 @@
 package org.opensource.turnback.tracking
 
+import org.opensource.turnback.domain.Geo
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -52,7 +53,9 @@ class KalmanFilter(private val defaultProcessNoiseQ: Double = 3.0) {
         val metersPerLng = 111320.0 * max(0.1, cos(latRad))
 
         val dLatMeters = (measuredLat - lat) * metersPerLat
-        val dLngMeters = (measuredLng - lng) * metersPerLng
+        // Shortest longitude innovation: crossing the antimeridian is a small step, not ~360°.
+        val innovationLng = Geo.deltaLng(lng, measuredLng)
+        val dLngMeters = innovationLng * metersPerLng
         val distMeters = sqrt(dLatMeters * dLatMeters + dLngMeters * dLngMeters)
 
         // 3. Measurement noise covariance R (meters^2)
@@ -72,7 +75,7 @@ class KalmanFilter(private val defaultProcessNoiseQ: Double = 3.0) {
 
         // 5. Update state estimate
         lat += kalmanGainK * (measuredLat - lat)
-        lng += kalmanGainK * (measuredLng - lng)
+        lng = Geo.normalizeLng(lng + kalmanGainK * innovationLng)
 
         // 6. Update estimation covariance
         varianceP *= (1.0 - kalmanGainK)
