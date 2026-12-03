@@ -65,7 +65,8 @@ class TrackingService : Service() {
         private const val PREFS = "tracking_service_state"
 
         private const val TICK_MS = 3000L
-        private const val SAVE_ELAPSED_EVERY_TICKS = 10 // ~30 s
+        // A restart resumes from this saved total, so keep it fresh: one single-row UPDATE per ~6 s.
+        private const val SAVE_ELAPSED_EVERY_TICKS = 2
         private const val STATIONARY_FIXES = 5
         private const val STATIONARY_INTERVAL_MS = 10_000L
 
@@ -400,7 +401,7 @@ class TrackingService : Service() {
         sessionId = prefs.getLong("session_id", -1)
         if (sessionId < 0) return false
         // The process may have been dead for a while: that time is not active time. Resume from
-        // the last persisted active total (saved every ~30 s and on stop) with a fresh segment
+        // the last persisted active total (saved every ~6 s and on stop) with a fresh segment
         // clock, the same way a restart already begins a new recording segment.
         val saved = db.getSession(sessionId)?.activeElapsedMs ?: 0L
         elapsedBaseMs = maxOf(saved, prefs.getLong("elapsed_base_ms", 0))
