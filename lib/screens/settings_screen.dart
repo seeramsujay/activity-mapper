@@ -530,7 +530,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               borderRadius: BorderRadius.circular(10),
                             ),
                             child: Text(
-                              BleSensorService.instance.isConnected ? 'CONNECTED' : 'DISCONNECTED',
+                              BleSensorService.instance.isSimulating ? 'DEMO DATA' : (BleSensorService.instance.isConnected ? 'CONNECTED' : 'NOT AVAILABLE'),
                               style: TextStyle(
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.w900,
@@ -542,7 +542,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 10),
                       Text(
-                        'Connect standard Heart Rate Straps (0x180D) and Cycling Cadence / Speed meters (0x1816) for real-time in-HUD telemetry.',
+                        'Bluetooth pairing is not available yet. Demo data shows how heart rate and cadence appear on the HUD; it is never saved to your workouts.',
                         style: TextStyle(fontSize: 12, color: textColor.withValues(alpha: 0.7), height: 1.4),
                       ),
                       const SizedBox(height: 14),
@@ -569,7 +569,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               },
                               icon: Icon(BleSensorService.instance.isConnected ? Icons.bluetooth_disabled : Icons.bluetooth_connected, size: 18),
                               label: Text(
-                                BleSensorService.instance.isConnected ? 'DISCONNECT SENSORS' : 'PAIR / SIMULATE SENSOR',
+                                BleSensorService.instance.isConnected ? 'STOP DEMO DATA' : 'SHOW DEMO DATA',
                                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 0.6),
                               ),
                             ),

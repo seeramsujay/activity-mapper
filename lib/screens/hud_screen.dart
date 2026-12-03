@@ -833,8 +833,9 @@ class _HudScreenState extends State<HudScreen> {
           elapsedSeconds: _elapsed.inSeconds.toDouble(),
           speedKmh: speed * 3.6,
           altitudeMeters: alt,
-          heartRateBpm: _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
-          cadenceRpm: _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
+          // Only real sensor readings are recorded; demo values stay out of the workout.
+          heartRateBpm: _sensorData.isLive && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
+          cadenceRpm: _sensorData.isLive && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
         ));
 
         if (speed > _maxSpeed) _maxSpeed = speed;
@@ -1723,7 +1724,7 @@ class _HudScreenState extends State<HudScreen> {
                                   children: [
                                     Text('HEART RATE', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: textColor.withValues(alpha: 0.5))),
                                     Text(
-                                      _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? '${_sensorData.heartRateBpm} BPM' : '-- BPM',
+                                      _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? '${_sensorData.heartRateBpm} BPM${_sensorData.isSimulated ? ' (demo)' : ''}' : '-- BPM',
                                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: textColor),
                                     ),
                                   ],
@@ -1750,7 +1751,7 @@ class _HudScreenState extends State<HudScreen> {
                                   children: [
                                     Text('CADENCE', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: textColor.withValues(alpha: 0.5))),
                                     Text(
-                                      _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? '${_sensorData.cadenceRpm} RPM' : '-- RPM',
+                                      _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? '${_sensorData.cadenceRpm} RPM${_sensorData.isSimulated ? ' (demo)' : ''}' : '-- RPM',
                                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: textColor),
                                     ),
                                   ],
