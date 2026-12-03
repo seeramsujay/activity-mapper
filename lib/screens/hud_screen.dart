@@ -9,6 +9,7 @@ import '../services/db_service.dart';
 import '../services/exercise_stats_service.dart';
 import '../services/platform_service.dart';
 import '../services/rally_service.dart';
+import '../services/return_path.dart';
 import '../services/session_control_service.dart';
 import '../services/settings_service.dart';
 import '../services/unit_format.dart';
@@ -110,6 +111,22 @@ class _HudScreenState extends State<HudScreen> {
   bool _userDismissedTurnBack = false;
   bool _arrivedAtFinishLine = false;
   bool _freeRunReturning = false;
+
+  // Return leg: the outbound track ends at _turnIndex; _returnPath matches the user against it.
+  int? _turnIndex;
+  ReturnPath? _returnPath;
+  double _returnRemainingKm = 0.0;
+
+  /// True once the user is heading back (alarm fired, banner acknowledged, or free-run return).
+  bool get _isReturning => _turnBackTriggered || _userDismissedTurnBack || _freeRunReturning;
+
+  /// Marks the current position as the turnaround point (first call wins).
+  void _markTurnaround() {
+    if (_turnIndex != null || _points.isEmpty) return;
+    _turnIndex = _points.length - 1;
+    _returnPath = ReturnPath.fromTrack(_points, _turnIndex!);
+    _returnRemainingKm = _returnPath!.outboundKm;
+  }
 
   // Rally navigation state variables
   RallyNavigationEngine? _rallyEngine;
@@ -507,6 +524,7 @@ class _HudScreenState extends State<HudScreen> {
     );
     if (_elapsed.inSeconds < limit) return;
     _turnBackTriggered = true;
+    _markTurnaround();
     _startFlashingTimer();
     SessionControlService.instance.fireTurnBackIfUnclaimed(widget.sessionId, widget.activityType);
   }
@@ -627,6 +645,19 @@ class _HudScreenState extends State<HudScreen> {
         ..clear()
         ..addAll(samples);
       _calculateSummaryMetrics(storedPoints);
+
+      // Reopened after the turn-back: the turnaround is the last point logged before the alarm.
+      final triggeredAt = (session['turn_back_triggered_at'] as num?)?.toInt();
+      if (triggeredAt != null && _points.isNotEmpty) {
+        int idx = 0;
+        for (int i = 0; i < storedPoints.length; i++) {
+          if ((storedPoints[i]['timestamp'] as num).toInt() <= triggeredAt) idx = i;
+        }
+        _turnIndex = idx;
+        _returnPath = ReturnPath.fromTrack(_points, idx);
+        final last = _points.last;
+        _returnRemainingKm = _returnPath!.remainingKm(last.x, last.y);
+      }
     });
 
     if (_turnBackTriggered) {
@@ -699,15 +730,6 @@ class _HudScreenState extends State<HudScreen> {
     return 12742 * asin(sqrt(a));
   }
 
-  double get _returnPathRemainingKm {
-    if (_points.length < 2) return 0.0;
-    double dist = 0.0;
-    for (int i = 0; i < _points.length - 1; i++) {
-      dist += _distanceBetween(_points[i].x, _points[i].y, _points[i + 1].x, _points[i + 1].y);
-    }
-    return dist;
-  }
-
   void _startTimer() {
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return;
@@ -758,6 +780,10 @@ class _HudScreenState extends State<HudScreen> {
         }
 
         _points.add(Point(lat, lng));
+        if (_isReturning) {
+          _markTurnaround();
+          _returnRemainingKm = _returnPath?.remainingKm(lat, lng) ?? 0.0;
+        }
         _currentSpeed = speed;
         _altitude = alt;
         _accuracy = acc;
@@ -905,8 +931,8 @@ class _HudScreenState extends State<HudScreen> {
               VectorMapView(
                 points: _points,
                 brightness: brightness,
-                isReturning: _freeRunReturning,
-                returnPathRemainingKm: _returnPathRemainingKm,
+                isReturning: _isReturning,
+                returnPathRemainingKm: _returnRemainingKm,
               ),
 
               // 2. Top 1-Line Glassmorphism Status Strip
@@ -1097,13 +1123,13 @@ class _HudScreenState extends State<HudScreen> {
                       ],
                     ),
                     Text(
-                      _turnBackTriggered
-                          ? 'Return: ${_formatDuration(Duration(seconds: remainingTotalSeconds))}'
+                      _isReturning
+                          ? 'Return: ${_formatDuration(Duration(seconds: remainingTotalSeconds))} · ${UnitFormat.distance(_returnRemainingKm)} to start'
                           : 'Turn Back: ${_formatDuration(Duration(seconds: remainingOutboundSeconds))}',
                       style: TextStyle(
                         fontSize: 9.5,
                         fontWeight: FontWeight.w800,
-                        color: _turnBackTriggered ? const Color(0xFFDC2626) : textColor.withValues(alpha: 0.7),
+                        color: _isReturning ? const Color(0xFFDC2626) : textColor.withValues(alpha: 0.7),
                       ),
                     ),
                   ],
@@ -1155,6 +1181,7 @@ class _HudScreenState extends State<HudScreen> {
             _turnBackTriggered = false;
             _userDismissedTurnBack = true;
             _freeRunReturning = true;
+            _markTurnaround();
           });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
