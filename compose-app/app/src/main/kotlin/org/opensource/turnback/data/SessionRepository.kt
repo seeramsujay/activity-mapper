@@ -42,6 +42,8 @@ class SessionRepository(private val db: TrackDatabase) {
 
     suspend fun points(id: Long): List<TrackPoint> = io { db.getPoints(id) }
 
+    suspend fun lastRecordedPosition(): Pair<Double, Double>? = io { db.lastRecordedPosition() }
+
     suspend fun createSession(activity: ActivityType, targetDurationSeconds: Int, safetyBufferPct: Double): Long = io {
         db.insertSession(activity, targetDurationSeconds, safetyBufferPct, System.currentTimeMillis())
     }.also { notifyChanged() }

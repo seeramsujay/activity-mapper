@@ -76,7 +76,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
     val settings by app.settings.settings.collectAsState(initial = Settings())
     val live by LiveTracking.state.collectAsState()
     val start = live.lastPoint
-    val camera = rememberMapCamera(lat = start?.lat ?: 51.5, lng = start?.lng ?: -0.12, zoom = if (start != null) 13.0 else 4.0)
+    val camera = rememberMapCamera(lat = start?.lat ?: 20.0, lng = start?.lng ?: 0.0, zoom = if (start != null) 13.0 else 2.0)
 
     var radiusKm by remember { mutableStateOf(5.0) }
     var maxZoom by remember { mutableIntStateOf(16) }
@@ -93,6 +93,13 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         camera.follow = false
+        // Not recording: start where the user last recorded instead of the world view.
+        if (start == null) {
+            app.sessions.lastRecordedPosition()?.let { (lat, lng) ->
+                camera.moveTo(lat, lng)
+                camera.zoom = 13.0
+            }
+        }
         refresh()
     }
 

@@ -185,6 +185,12 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
             if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else -1
         }
 
+    /** (lat, lng) of the most recently recorded point of any session, or null if none. */
+    fun lastRecordedPosition(): Pair<Double, Double>? =
+        readableDatabase.rawQuery("SELECT lat, lng FROM points ORDER BY timestamp DESC LIMIT 1", null).use { c ->
+            if (c.moveToFirst()) c.getDouble(0) to c.getDouble(1) else null
+        }
+
     private fun Cursor.toPoint() =
         TrackPoint(getLong(0), getDouble(1), getDouble(2), getDouble(3), getDouble(4), getDouble(5), getInt(6))
 
