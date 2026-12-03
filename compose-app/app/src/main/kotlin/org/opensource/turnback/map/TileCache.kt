@@ -14,6 +14,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.coroutineContext
 
 /**
@@ -41,6 +44,8 @@ class TileCache(context: Context) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
     private val liveRequests = Semaphore(2)
+    // One loader per tile at a time: concurrent requests for a key wait and reuse its result.
+    private val keyLocks = ConcurrentHashMap<String, Mutex>()
 
     fun file(source: TileSource, key: TileKey) = File(root, "${source.id}/${key.z}/${key.x}/${key.y}.png")
 
@@ -49,6 +54,14 @@ class TileCache(context: Context) {
     /** Tile for the live map: memory, then disk, then (when [allowNetwork]) the provider. */
     suspend fun load(source: TileSource, key: TileKey, allowNetwork: Boolean): ImageBitmap? {
         memory.get(cacheKey(source, key))?.let { return it }
+        val lock = keyLocks.getOrPut(cacheKey(source, key)) { Mutex() }
+        return lock.withLock {
+            // Another caller may have loaded it while this one waited.
+            memory.get(cacheKey(source, key)) ?: loadUnlocked(source, key, allowNetwork)
+        }
+    }
+
+    private suspend fun loadUnlocked(source: TileSource, key: TileKey, allowNetwork: Boolean): ImageBitmap? {
         return withContext(Dispatchers.IO) {
             val f = file(source, key)
             val stale = f.exists() && System.currentTimeMillis() - f.lastModified() > REVALIDATE_AFTER_MS
@@ -72,7 +85,9 @@ class TileCache(context: Context) {
             var stored = 0
             keys.forEachIndexed { i, key ->
                 coroutineContext.ensureActive()
-                if (file(source, key).exists() || download(source, key) != null) stored++
+                val lock = keyLocks.getOrPut(cacheKey(source, key)) { Mutex() }
+                val ok = lock.withLock { file(source, key).exists() || download(source, key) != null }
+                if (ok) stored++
                 else delay(PACK_REQUEST_SPACING_MS) // back off a little more after a failure
                 onProgress(i + 1, keys.size)
                 delay(PACK_REQUEST_SPACING_MS)
@@ -115,10 +130,10 @@ class TileCache(context: Context) {
             if (decode(bytes) == null) return null // not an image (error page, captive portal)
             val f = file(source, key)
             f.parentFile?.mkdirs()
-            // Write then rename, so a crash never leaves a truncated tile behind.
-            val tmp = File(f.parentFile, "${f.name}.tmp")
+            // Write a unique temp file then rename, so readers never see a partial tile.
+            val tmp = File.createTempFile("tile", ".tmp", f.parentFile)
             tmp.writeBytes(bytes)
-            tmp.renameTo(f)
+            if (!tmp.renameTo(f)) tmp.delete()
             bytes
         } catch (_: Exception) {
             null

@@ -2,6 +2,8 @@ package org.opensource.turnback.map
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -59,14 +61,23 @@ class OfflinePacks(context: Context) {
         if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<OfflinePack>>(file.readText()) }.getOrDefault(emptyList())
     }
 
-    suspend fun add(pack: OfflinePack) = save(list() + pack)
+    // One read-modify-write at a time, so a finishing download and a delete can't lose an entry.
+    private val lock = Mutex()
+
+    suspend fun add(pack: OfflinePack) = lock.withLock { save(list() + pack) }
 
     /** Forgets a pack. Its tiles stay cached (other packs or the live map may use them). */
-    suspend fun remove(id: String) = save(list().filterNot { it.id == id })
+    suspend fun remove(id: String) = lock.withLock { save(list().filterNot { it.id == id }) }
+
+    /** Forgets every pack. */
+    suspend fun clear() = lock.withLock { save(emptyList()) }
 
     private suspend fun save(packs: List<OfflinePack>) = withContext(Dispatchers.IO) {
-        val tmp = File(file.parentFile, "${file.name}.tmp")
+        val tmp = File.createTempFile("offline_packs", ".tmp", file.parentFile)
         tmp.writeText(json.encodeToString(packs))
-        tmp.renameTo(file)
+        if (!tmp.renameTo(file)) {
+            tmp.delete()
+            throw java.io.IOException("Could not save offline areas")
+        }
     }
 }

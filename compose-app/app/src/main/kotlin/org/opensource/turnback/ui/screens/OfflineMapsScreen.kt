@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.opensource.turnback.TurnBackApp
 import org.opensource.turnback.map.OfflinePack
@@ -149,10 +151,11 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                             val keys = OfflinePacks.plan(centerLat, centerLng, radiusKm, minZoom, effectiveMax)
                             job = scope.launch {
                                 progress = 0 to keys.size
+                                var message: String? = null
                                 try {
                                     val stored = app.tiles.downloadPack(source, keys) { done, total -> progress = done to total }
                                     if (stored == 0) {
-                                        snackbar.showSnackbar("Nothing downloaded. Check the connection and try again.")
+                                        message = "Nothing downloaded. Check the connection and try again."
                                     } else {
                                         app.offlinePacks.add(
                                             OfflinePack(
@@ -168,12 +171,18 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                                                 downloadedAt = System.currentTimeMillis(),
                                             ),
                                         )
-                                        snackbar.showSnackbar(if (stored < keys.size) "Saved $stored of ${keys.size} tiles (some failed)." else "Offline area saved.")
+                                        message = if (stored < keys.size) "Saved $stored of ${keys.size} tiles (some failed)." else "Offline area saved."
                                     }
                                 } finally {
-                                    progress = null
-                                    refresh()
+                                    // Runs on Cancel too; NonCancellable lets refresh() finish so the
+                                    // tiles fetched so far show up in the usage line right away.
+                                    withContext(NonCancellable) {
+                                        progress = null
+                                        refresh()
+                                    }
                                 }
+                                // Shown after the screen is updated (showSnackbar waits until dismissed).
+                                message?.let { msg -> scope.launch { snackbar.showSnackbar(msg) } }
                             }
                         },
                     ) { Text("Download area") }
@@ -203,7 +212,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text(String.format(Locale.US, "Tile cache: %d tiles, %.1f MB", usage.second, usage.first / 1_048_576.0))
                 OutlinedButton(
-                    onClick = { scope.launch { app.tiles.clear(); app.offlinePacks.list().forEach { app.offlinePacks.remove(it.id) }; refresh() } },
+                    onClick = { scope.launch { app.tiles.clear(); app.offlinePacks.clear(); refresh() } },
                     enabled = progress == null,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Delete all cached tiles") }

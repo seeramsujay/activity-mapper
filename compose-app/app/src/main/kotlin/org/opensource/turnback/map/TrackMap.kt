@@ -94,6 +94,8 @@ fun TrackMap(
     highlight: IntRange? = null,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
+    // Live tracks only grow, so size + endpoints identify a track without an O(n) equals.
+    val projected = remember(track.size, track.firstOrNull(), track.lastOrNull()) { ProjectedTrack(track) }
     val loaded = remember(source) { mutableStateMapOf<TileKey, ImageBitmap>() }
 
     val z = floor(camera.zoom).toInt().coerceIn(1, source.maxZoom)
@@ -103,6 +105,9 @@ fun TrackMap(
     val visible = visibleTiles(centerX, centerY, scale, size, z)
 
     LaunchedEffect(visible, source, allowNetwork) {
+        // Hold only what is on screen; TileCache's bounded LRU keeps recently seen tiles.
+        val keep = visible.toSet()
+        loaded.keys.filter { it !in keep }.forEach { loaded.remove(it) }
         // Memory hits first, then disk/network in parallel (TileCache caps network concurrency).
         val missing = visible.filter { key ->
             key !in loaded && tiles.memoryTile(source, key)?.also { loaded[key] = it } == null
@@ -110,8 +115,6 @@ fun TrackMap(
         coroutineScope {
             missing.forEach { key -> launch { tiles.load(source, key, allowNetwork)?.let { loaded[key] = it } } }
         }
-        // Keep memory bounded: forget tiles far outside the view.
-        loaded.keys.filter { it.z != z }.forEach { loaded.remove(it) }
     }
 
     Box(modifier.onSizeChanged { size = it }) {
@@ -149,7 +152,7 @@ fun TrackMap(
                     dstSize = IntSize(tilePx.toInt() + 1, tilePx.toInt() + 1),
                 )
             }
-            drawTrack(track, turnIndex, highlight, camera.zoom, camera.centerLat, camera.centerLng, trailColor, returnColor)
+            drawTrack(projected, turnIndex, highlight, camera.zoom, camera.centerLat, camera.centerLng, trailColor, returnColor)
         }
         Text(
             text = source.attribution,
@@ -174,11 +177,21 @@ private fun visibleTiles(centerX: Double, centerY: Double, scale: Double, size: 
     val y1 = floor((centerY + halfH) / TileMath.TILE_SIZE).toInt().coerceAtMost(n - 1)
     return buildList {
         for (y in y0..y1) for (x in x0..x1) add(TileKey(z, ((x % n) + n) % n, y))
-    }
+    }.distinct() // at low zoom the view can wrap onto the same tile twice
+}
+
+/**
+ * Track coordinates projected once to zoom-0 Web Mercator pixels; drawing only scales them,
+ * so a pan or pinch does no trigonometry per point.
+ */
+private class ProjectedTrack(track: List<Pair<Double, Double>>) {
+    val x = DoubleArray(track.size) { TileMath.lngToX(track[it].second, 0.0) }
+    val y = DoubleArray(track.size) { TileMath.latToY(track[it].first, 0.0) }
+    val size get() = x.size
 }
 
 private fun DrawScope.drawTrack(
-    track: List<Pair<Double, Double>>,
+    track: ProjectedTrack,
     turnIndex: Int?,
     highlight: IntRange?,
     zoom: Double,
@@ -187,20 +200,22 @@ private fun DrawScope.drawTrack(
     trailColor: Color,
     returnColor: Color,
 ) {
-    if (track.isEmpty()) return
+    if (track.size == 0) return
+    val k = 2.0.pow(zoom)
     val cx = TileMath.lngToX(centerLng, zoom)
     val cy = TileMath.latToY(centerLat, zoom)
-    fun screen(p: Pair<Double, Double>) = Offset(
-        (TileMath.lngToX(p.second, zoom) - cx + size.width / 2).toFloat(),
-        (TileMath.latToY(p.first, zoom) - cy + size.height / 2).toFloat(),
+    fun screen(i: Int) = Offset(
+        (track.x[i] * k - cx + size.width / 2).toFloat(),
+        (track.y[i] * k - cy + size.height / 2).toFloat(),
     )
+    val lastIndex = track.size - 1
 
     // Skip points closer than ~1.5 px to the previous drawn one: long tracks stay cheap to draw.
     fun pathOf(range: IntRange): Path {
         val path = Path()
         var last: Offset? = null
         for (i in range) {
-            val o = screen(track[i])
+            val o = screen(i)
             if (last == null) path.moveTo(o.x, o.y)
             else if ((o - last).getDistanceSquared() < 2.25f && i != range.last) continue
             else path.lineTo(o.x, o.y)
@@ -210,21 +225,22 @@ private fun DrawScope.drawTrack(
     }
 
     val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val split = turnIndex?.coerceIn(0, track.lastIndex)
+    val split = turnIndex?.coerceIn(0, lastIndex)
+    val all = 0..lastIndex
     if (highlight != null) {
-        drawPath(pathOf(track.indices), trailColor.copy(alpha = 0.3f), style = stroke)
-        if (!highlight.isEmpty()) drawPath(pathOf(highlight.first.coerceAtLeast(0)..highlight.last.coerceAtMost(track.lastIndex)), trailColor, style = stroke)
+        drawPath(pathOf(all), trailColor.copy(alpha = 0.3f), style = stroke)
+        if (!highlight.isEmpty()) drawPath(pathOf(highlight.first.coerceAtLeast(0)..highlight.last.coerceAtMost(lastIndex)), trailColor, style = stroke)
     } else if (split == null) {
-        drawPath(pathOf(track.indices), trailColor, style = stroke)
+        drawPath(pathOf(all), trailColor, style = stroke)
     } else {
         drawPath(pathOf(0..split), trailColor, style = stroke)
-        if (split < track.lastIndex) drawPath(pathOf(split..track.lastIndex), returnColor, style = stroke)
+        if (split < lastIndex) drawPath(pathOf(split..lastIndex), returnColor, style = stroke)
     }
 
-    val start = screen(track.first())
+    val start = screen(0)
     drawCircle(Color.White, radius = 7.dp.toPx(), center = start)
     drawCircle(Color(0xFF10B981), radius = 5.dp.toPx(), center = start)
-    val now = screen(track.last())
+    val now = screen(lastIndex)
     drawCircle(Color.White, radius = 8.dp.toPx(), center = now)
     drawCircle(Color(0xFF2563EB), radius = 6.dp.toPx(), center = now)
 }
