@@ -1,0 +1,372 @@
+package org.opensource.turnback.tracking
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.edit
+import androidx.core.content.ContextCompat
+import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import org.opensource.turnback.MainActivity
+import org.opensource.turnback.TurnBackApp
+import org.opensource.turnback.data.ActivityType
+import org.opensource.turnback.data.SessionStatus
+import org.opensource.turnback.data.TrackDatabase
+import org.opensource.turnback.data.TrackPoint
+import org.opensource.turnback.domain.Geo
+import org.opensource.turnback.domain.TurnBackMath
+import java.util.Locale
+
+/**
+ * Foreground service that records GPS fixes for one session.
+ *
+ * - Location foreground service + partial wake lock; keeps logging with the screen off.
+ * - Accuracy gate, stop detection (slow polling while resting), Kalman smoothing, sea-level
+ *   altitude, minimum-distance filter - all from Settings via [TrackingConfig].
+ * - Distance is measured between stored (filtered) points and continues from the session's
+ *   last stored point, so the live total always equals a total rebuilt from the database.
+ * - Fires the turn-back alarm from a timer tick too, so it sounds without fresh GPS fixes.
+ * - START_STICKY: after the OS kills the process it resumes the persisted session.
+ *
+ * Start/stop it through [SessionController], never directly.
+ */
+class TrackingService : Service() {
+
+    companion object {
+        private const val ACTION_START = "org.opensource.turnback.action.START"
+        private const val EXTRA_SESSION_ID = "session_id"
+        private const val EXTRA_ELAPSED_BASE_MS = "elapsed_base_ms"
+        private const val EXTRA_CONFIG = "config"
+        private const val NOTIFICATION_ID = 486
+        private const val PREFS = "tracking_service_state"
+
+        private const val TICK_MS = 3000L
+        private const val SAVE_ELAPSED_EVERY_TICKS = 10 // ~30 s
+        private const val STATIONARY_FIXES = 5
+        private const val STATIONARY_INTERVAL_MS = 10_000L
+
+        fun startIntent(context: Context, sessionId: Long, elapsedBaseMs: Long, config: TrackingConfig): Intent =
+            Intent(context, TrackingService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_ELAPSED_BASE_MS, elapsedBaseMs)
+                putExtra(EXTRA_CONFIG, config.encode())
+            }
+
+        @Volatile
+        var isRunning = false
+            private set
+    }
+
+    private lateinit var db: TrackDatabase
+    private lateinit var fused: FusedLocationProviderClient
+    private val handler = Handler(Looper.getMainLooper())
+    private val kalman = KalmanFilter()
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var callback: LocationCallback? = null
+
+    private var sessionId = -1L
+    private var activity = ActivityType.RUN
+    private var targetSeconds = 0
+    private var bufferPct = TurnBackMath.DEFAULT_BUFFER_PCT
+    private var config = TrackingConfig()
+    private var elapsedBaseMs = 0L
+    private var segmentStartWallMs = 0L
+
+    private var lastFix: Location? = null
+    private var lastStored: TrackPoint? = null
+    private var lastAltitude = 0.0
+    private var restingFixes = 0
+    private var stationaryMode = false
+    private var ticksSinceSave = 0
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!isRunning) return
+            checkTurnBack()
+            updateNotification()
+            if (++ticksSinceSave >= SAVE_ELAPSED_EVERY_TICKS) {
+                ticksSinceSave = 0
+                db.saveActiveElapsed(sessionId, activeElapsedMs())
+            }
+            handler.postDelayed(this, TICK_MS)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        db = (application as TurnBackApp).database
+        fused = LocationServices.getFusedLocationProviderClient(this)
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val restored = if (intent?.action == ACTION_START) {
+            sessionId = intent.getLongExtra(EXTRA_SESSION_ID, -1)
+            elapsedBaseMs = intent.getLongExtra(EXTRA_ELAPSED_BASE_MS, 0).coerceAtLeast(0)
+            config = TrackingConfig.decode(intent.getStringExtra(EXTRA_CONFIG))
+            segmentStartWallMs = System.currentTimeMillis()
+            true
+        } else {
+            // START_STICKY restart after the process was killed.
+            restoreState()
+        }
+
+        val session = if (restored && sessionId >= 0) db.getSession(sessionId) else null
+        if (session == null || session.status != SessionStatus.ACTIVE) {
+            clearState()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        activity = session.activityType
+        targetSeconds = session.targetDurationSeconds
+        bufferPct = session.safetyBufferPct
+
+        if (!startInForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        persistState()
+        acquireWakeLock()
+
+        // Rebuild live state from the database, so a restart or reopened HUD shows the whole track.
+        val points = db.getPoints(sessionId)
+        lastStored = points.lastOrNull()
+        lastAltitude = lastStored?.altitude ?: 0.0
+        lastFix = null
+        restingFixes = 0
+        stationaryMode = false
+        kalman.reset()
+        val turnIndex = session.turnBackTriggeredAt?.let { at -> points.indexOfLast { it.timestamp <= at }.coerceAtLeast(0) }
+        LiveTracking.set(
+            LiveState(
+                sessionId = sessionId,
+                isRecording = true,
+                activity = activity,
+                targetDurationSeconds = targetSeconds,
+                safetyBufferPct = bufferPct,
+                elapsedBaseMs = elapsedBaseMs,
+                segmentStartWallMs = segmentStartWallMs,
+                distanceMeters = Geo.trackDistanceMeters(points),
+                track = points.map { it.lat to it.lng },
+                lastPoint = lastStored,
+                turnIndex = turnIndex,
+                gpsStatus = "Waiting for GPS",
+            ),
+        )
+
+        requestUpdates(config.intervalMs)
+        isRunning = true
+        handler.removeCallbacks(tick)
+        handler.postDelayed(tick, TICK_MS)
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(tick)
+        callback?.let { fused.removeLocationUpdates(it) }
+        if (isRunning && sessionId >= 0) runCatching { db.saveActiveElapsed(sessionId, activeElapsedMs()) }
+        wakeLock?.takeIf { it.isHeld }?.release()
+        // Explicit stop (pause/finish): don't resurrect this session on a sticky restart.
+        clearState()
+        isRunning = false
+        LiveTracking.update { if (it.sessionId == sessionId) it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = activeElapsedMs()) else it }
+        super.onDestroy()
+    }
+
+    fun activeElapsedMs(): Long =
+        elapsedBaseMs + if (segmentStartWallMs == 0L) 0 else (System.currentTimeMillis() - segmentStartWallMs).coerceAtLeast(0)
+
+    // -----------------------------------------------------------------------------------------
+    // Location
+    // -----------------------------------------------------------------------------------------
+
+    @SuppressLint("MissingPermission") // checked in startInForeground()
+    private fun requestUpdates(intervalMs: Long) {
+        callback?.let { fused.removeLocationUpdates(it) }
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
+            .setMinUpdateIntervalMillis(minOf(intervalMs, 1000L))
+            .setMinUpdateDistanceMeters(0f)
+            .build()
+        val cb = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                result.locations.forEach(::onFix)
+            }
+        }
+        callback = cb
+        fused.requestLocationUpdates(request, cb, Looper.getMainLooper())
+    }
+
+    private fun onFix(location: Location) {
+        if (location.hasAccuracy() && location.accuracy > config.maxAccuracyMeters) return
+
+        val prev = lastFix
+        val speed = when {
+            location.hasSpeed() -> location.speed.toDouble()
+            prev != null && location.time > prev.time -> location.distanceTo(prev) / ((location.time - prev.time) / 1000.0)
+            else -> 0.0
+        }
+        lastFix = location
+
+        // Stop detection: poll slowly while resting, return to full rate on the first moving fix.
+        restingFixes = if (speed < Geo.RESTING_SPEED_MPS) restingFixes + 1 else 0
+        if (!stationaryMode && restingFixes >= STATIONARY_FIXES) {
+            stationaryMode = true
+            requestUpdates(STATIONARY_INTERVAL_MS)
+        } else if (stationaryMode && restingFixes == 0) {
+            stationaryMode = false
+            requestUpdates(config.intervalMs)
+        }
+
+        val (lat, lng) = kalman.filter(location.latitude, location.longitude, location.accuracy.toDouble(), location.time, speed)
+
+        val previous = lastStored
+        val step = previous?.let { Geo.distanceMeters(it.lat, it.lng, lat, lng) } ?: 0.0
+        if (previous != null && config.minDistanceMeters > 0 && step < config.minDistanceMeters) {
+            checkTurnBack()
+            return
+        }
+
+        val altitude = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude() -> location.mslAltitudeMeters
+            location.hasAltitude() -> GeoidHelper.ellipsoidalToMsl(location.altitude, location.latitude, location.longitude)
+            else -> lastAltitude
+        }
+        lastAltitude = altitude
+
+        val point = TrackPoint(location.time, lat, lng, altitude, location.accuracy.toDouble(), speed)
+        db.insertPoint(sessionId, point)
+        lastStored = point
+
+        val counted = previous != null && Geo.countsTowardDistance(speed, step)
+        LiveTracking.update {
+            it.copy(
+                distanceMeters = it.distanceMeters + if (counted) step else 0.0,
+                track = it.track + (lat to lng),
+                lastPoint = point,
+                gpsStatus = if (stationaryMode) "GPS power save (stopped)" else "GPS active",
+            )
+        }
+        checkTurnBack()
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Turn-back alarm
+    // -----------------------------------------------------------------------------------------
+
+    private fun checkTurnBack() {
+        val state = LiveTracking.state.value
+        if (state.turnBackAlerted) return
+        if (!TurnBackMath.isTurnBackDue(activeElapsedMs(), targetSeconds, bufferPct, activity)) return
+        // The flag is per session in the database: a restarted service never alarms twice.
+        val claimed = db.claimTurnBack(sessionId, System.currentTimeMillis())
+        LiveTracking.update { it.copy(turnIndex = (it.track.size - 1).coerceAtLeast(0)) }
+        if (claimed) {
+            TurnBackAlert.fire(this, activity, config.audioAlarms, config.hapticAlarms, config.autoPauseMusic)
+        }
+        updateNotification()
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Foreground notification, wake lock, persisted state
+    // -----------------------------------------------------------------------------------------
+
+    private fun startInForeground(): Boolean {
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return false
+        return runCatching {
+            // ServiceCompat passes the location type on API 29+ and omits it on older versions.
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+        }.isSuccess
+    }
+
+    private fun buildNotification(): Notification {
+        val state = LiveTracking.state.value
+        val distance = String.format(Locale.US, "%.2f km", state.distanceMeters / 1000.0)
+        val elapsed = formatElapsed(activeElapsedMs() / 1000)
+        val title = if (state.turnBackAlerted) "TURN BACK · $distance · $elapsed" else "TurnBack · $distance · $elapsed"
+        val open = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(this, TurnBackApp.TRACKING_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(if (state.turnBackAlerted) "Return leg · ${state.gpsStatus}" else state.gpsStatus)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+    }
+
+    private fun updateNotification() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+        ) {
+            getSystemService(android.app.NotificationManager::class.java)?.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (wakeLock == null) {
+            wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TurnBack::Tracking")
+                .apply { setReferenceCounted(false) }
+        }
+        wakeLock?.takeIf { !it.isHeld }?.acquire(10 * 60 * 60 * 1000L) // 10 h safety cut-off
+    }
+
+    private fun persistState() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit {
+            putLong("session_id", sessionId)
+            putLong("elapsed_base_ms", elapsedBaseMs)
+            putLong("segment_start_wall_ms", segmentStartWallMs)
+            putString("config", config.encode())
+        }
+    }
+
+    private fun restoreState(): Boolean {
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        sessionId = prefs.getLong("session_id", -1)
+        if (sessionId < 0) return false
+        elapsedBaseMs = prefs.getLong("elapsed_base_ms", 0)
+        segmentStartWallMs = prefs.getLong("segment_start_wall_ms", System.currentTimeMillis())
+        config = TrackingConfig.decode(prefs.getString("config", null))
+        return true
+    }
+
+    private fun clearState() {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit { clear() }
+    }
+
+    private fun formatElapsed(totalSeconds: Long): String {
+        val h = totalSeconds / 3600
+        val m = (totalSeconds % 3600) / 60
+        val s = totalSeconds % 60
+        return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}

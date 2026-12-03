@@ -1,0 +1,213 @@
+package org.opensource.turnback.ui.screens
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.opensource.turnback.TurnBackApp
+import org.opensource.turnback.map.OfflinePack
+import org.opensource.turnback.map.OfflinePacks
+import org.opensource.turnback.map.TileCache
+import org.opensource.turnback.map.TrackMap
+import org.opensource.turnback.map.rememberMapCamera
+import org.opensource.turnback.settings.Settings
+import org.opensource.turnback.tracking.LiveTracking
+import org.opensource.turnback.ui.ScreenScaffold
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+private val RADII_KM = listOf(1.0, 2.0, 5.0, 10.0, 20.0)
+
+/**
+ * Download map tiles for use without signal. Pan the map so the crosshair sits on the area,
+ * pick a radius, and download. Packs are capped at [TileCache.MAX_TILES_PER_PACK] tiles.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val settings by app.settings.settings.collectAsState(initial = Settings())
+    val live by LiveTracking.state.collectAsState()
+    val start = live.lastPoint
+    val camera = rememberMapCamera(lat = start?.lat ?: 51.5, lng = start?.lng ?: -0.12, zoom = if (start != null) 13.0 else 4.0)
+
+    var radiusKm by remember { mutableStateOf(5.0) }
+    var maxZoom by remember { mutableIntStateOf(16) }
+    var name by remember { mutableStateOf("") }
+    var packs by remember { mutableStateOf<List<OfflinePack>>(emptyList()) }
+    var usage by remember { mutableStateOf(0L to 0) }
+    var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+
+    suspend fun refresh() {
+        packs = app.offlinePacks.list()
+        usage = app.tiles.usage()
+    }
+    LaunchedEffect(Unit) {
+        camera.follow = false
+        refresh()
+    }
+
+    val source = settings.tileSource
+    val minZoom = 10
+    val effectiveMax = maxZoom.coerceAtMost(source.maxZoom)
+    val tileCount = OfflinePacks.count(camera.centerLat, camera.centerLng, radiusKm, minZoom, effectiveMax)
+    val tooBig = tileCount > TileCache.MAX_TILES_PER_PACK
+
+    ScreenScaffold(title = "Offline maps", onBack = onBack, snackbar = snackbar) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
+            Box(Modifier.fillMaxWidth().height(300.dp)) {
+                TrackMap(tiles = app.tiles, source = source, camera = camera, track = emptyList(), modifier = Modifier.fillMaxSize())
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(18.dp)
+                        .border(3.dp, Color(0xFFDC2626), CircleShape),
+                )
+            }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!source.allowsBulkDownload) {
+                    Text(
+                        "${source.label} does not permit downloading maps for offline use. Tiles you view are still cached " +
+                            "and keep working without signal. To download whole areas, set a custom tile server that allows " +
+                            "it in Settings > Map.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text("Area around the crosshair", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RADII_KM.forEach { r -> FilterChip(selected = radiusKm == r, onClick = { radiusKm = r }, label = { Text("${r.toInt()} km") }) }
+                }
+                Text("Detail (max zoom)", fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(14, 15, 16, 17).filter { it <= source.maxZoom }.forEach { z ->
+                        FilterChip(selected = maxZoom == z, onClick = { maxZoom = z }, label = { Text("z$z") })
+                    }
+                }
+                Text(
+                    String.format(Locale.US, "%d tiles · about %.0f MB · %s", tileCount, OfflinePacks.estimatedMegabytes(tileCount), source.label),
+                    color = if (tooBig) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+                if (tooBig) Text("Too large: pick a smaller radius or less detail (limit ${TileCache.MAX_TILES_PER_PACK} tiles, per the map provider's usage policy).")
+                OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, label = { Text("Name (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                val current = progress
+                if (current != null) {
+                    LinearProgressIndicator(progress = { current.first / current.second.toFloat().coerceAtLeast(1f) }, modifier = Modifier.fillMaxWidth())
+                    Text("Downloading ${current.first} / ${current.second}")
+                    OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+                } else {
+                    Button(
+                        enabled = !tooBig && tileCount > 0 && source.allowsBulkDownload,
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        onClick = {
+                            val centerLat = camera.centerLat
+                            val centerLng = camera.centerLng
+                            val keys = OfflinePacks.plan(centerLat, centerLng, radiusKm, minZoom, effectiveMax)
+                            job = scope.launch {
+                                progress = 0 to keys.size
+                                try {
+                                    val stored = app.tiles.downloadPack(source, keys) { done, total -> progress = done to total }
+                                    if (stored == 0) {
+                                        snackbar.showSnackbar("Nothing downloaded. Check the connection and try again.")
+                                    } else {
+                                        app.offlinePacks.add(
+                                            OfflinePack(
+                                                id = UUID.randomUUID().toString(),
+                                                name = name.ifBlank { String.format(Locale.US, "%.3f, %.3f", centerLat, centerLng) },
+                                                sourceId = source.id,
+                                                centerLat = centerLat,
+                                                centerLng = centerLng,
+                                                radiusKm = radiusKm,
+                                                minZoom = minZoom,
+                                                maxZoom = effectiveMax,
+                                                tileCount = stored,
+                                                downloadedAt = System.currentTimeMillis(),
+                                            ),
+                                        )
+                                        snackbar.showSnackbar(if (stored < keys.size) "Saved $stored of ${keys.size} tiles (some failed)." else "Offline area saved.")
+                                    }
+                                } finally {
+                                    progress = null
+                                    refresh()
+                                }
+                            }
+                        },
+                    ) { Text("Download area") }
+                }
+
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text("Saved areas", fontWeight = FontWeight.Bold)
+                if (packs.isEmpty()) Text("None yet.")
+                packs.forEach { pack ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(pack.name, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${pack.radiusKm.toInt()} km · z${pack.minZoom}-${pack.maxZoom} · ${pack.tileCount} tiles · " +
+                                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(pack.downloadedAt)),
+                            )
+                        }
+                        OutlinedButton(onClick = {
+                            camera.moveTo(pack.centerLat, pack.centerLng)
+                            camera.zoom = 13.0
+                        }) { Text("Show") }
+                        IconButton(onClick = { scope.launch { app.offlinePacks.remove(pack.id); refresh() } }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Forget area")
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                Text(String.format(Locale.US, "Tile cache: %d tiles, %.1f MB", usage.second, usage.first / 1_048_576.0))
+                OutlinedButton(
+                    onClick = { scope.launch { app.tiles.clear(); app.offlinePacks.list().forEach { app.offlinePacks.remove(it.id) }; refresh() } },
+                    enabled = progress == null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Delete all cached tiles") }
+            }
+        }
+    }
+}

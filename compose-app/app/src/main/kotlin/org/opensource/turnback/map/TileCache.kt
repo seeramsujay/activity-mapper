@@ -1,0 +1,134 @@
+package org.opensource.turnback.map
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Disk-first map tile store: memory LRU -> files/tiles/<source>/<z>/<x>/<y>.png -> network.
+ *
+ * Follows the OpenStreetMap tile usage policy (operations.osmfoundation.org/policies/tiles):
+ * a distinct, stable User-Agent naming the app; tiles kept for at least 7 days and then
+ * revalidated with If-Modified-Since; at most two concurrent requests for the live map; and
+ * bulk downloads only for sources that permit them ([TileSource.allowsBulkDownload]).
+ * Responses the server marks as blocked (`x-blocked`) are never cached or shown.
+ */
+class TileCache(context: Context) {
+
+    companion object {
+        /** Stable product identity; the version may change, the name must not. */
+        const val USER_AGENT = "TurnBack/2.0 (Android; activity tracker)"
+        private const val REVALIDATE_AFTER_MS = 7L * 24 * 60 * 60 * 1000
+        const val MAX_TILES_PER_PACK = 3000
+        private const val PACK_REQUEST_SPACING_MS = 250L
+        private const val TIMEOUT_MS = 10_000
+    }
+
+    private val root = File(context.filesDir, "tiles")
+    private val memory = object : LruCache<String, ImageBitmap>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    private val liveRequests = Semaphore(2)
+
+    fun file(source: TileSource, key: TileKey) = File(root, "${source.id}/${key.z}/${key.x}/${key.y}.png")
+
+    fun memoryTile(source: TileSource, key: TileKey): ImageBitmap? = memory.get(cacheKey(source, key))
+
+    /** Tile for the live map: memory, then disk, then (when [allowNetwork]) the provider. */
+    suspend fun load(source: TileSource, key: TileKey, allowNetwork: Boolean): ImageBitmap? {
+        memory.get(cacheKey(source, key))?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val f = file(source, key)
+            val stale = f.exists() && System.currentTimeMillis() - f.lastModified() > REVALIDATE_AFTER_MS
+            val bytes = when {
+                f.exists() && !(stale && allowNetwork) -> f.readBytes()
+                allowNetwork -> liveRequests.withPermit { download(source, key, ifModifiedSince = if (stale) f.lastModified() else null) }
+                    ?: f.takeIf { it.exists() }?.readBytes() // offline or failed: keep showing the cached copy
+                else -> null
+            }
+            bytes?.let { decode(it) }?.also { memory.put(cacheKey(source, key), it) }
+        }
+    }
+
+    /**
+     * Downloads every missing tile of [keys] (already capped by the caller) one at a time.
+     * Returns the number of tiles now on disk. Reports progress as (done, total).
+     */
+    suspend fun downloadPack(source: TileSource, keys: List<TileKey>, onProgress: (Int, Int) -> Unit): Int =
+        withContext(Dispatchers.IO) {
+            require(source.allowsBulkDownload) { "${source.label} does not allow bulk downloads" }
+            var stored = 0
+            keys.forEachIndexed { i, key ->
+                coroutineContext.ensureActive()
+                if (file(source, key).exists() || download(source, key) != null) stored++
+                else delay(PACK_REQUEST_SPACING_MS) // back off a little more after a failure
+                onProgress(i + 1, keys.size)
+                delay(PACK_REQUEST_SPACING_MS)
+            }
+            stored
+        }
+
+    /** Total bytes and file count of the tile cache. */
+    suspend fun usage(): Pair<Long, Int> = withContext(Dispatchers.IO) {
+        var bytes = 0L
+        var count = 0
+        root.walkTopDown().filter { it.isFile }.forEach { bytes += it.length(); count++ }
+        bytes to count
+    }
+
+    suspend fun clear() = withContext(Dispatchers.IO) {
+        memory.evictAll()
+        root.deleteRecursively()
+    }
+
+    private fun download(source: TileSource, key: TileKey, ifModifiedSince: Long? = null): ByteArray? {
+        val connection = (URL(source.url(key.z, key.x, key.y)).openConnection() as HttpURLConnection).apply {
+            setRequestProperty("User-Agent", USER_AGENT)
+            ifModifiedSince?.let { this.ifModifiedSince = it }
+            connectTimeout = TIMEOUT_MS
+            readTimeout = TIMEOUT_MS
+        }
+        return try {
+            val code = connection.responseCode
+            if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
+                // Still current: restart the 7-day clock and serve the cached copy.
+                val f = file(source, key)
+                f.setLastModified(System.currentTimeMillis())
+                return f.readBytes()
+            }
+            if (code != HttpURLConnection.HTTP_OK) return null
+            // OSM answers 200 with a "blocked" image and an x-blocked header: never cache that.
+            if (connection.getHeaderField("x-blocked") != null) return null
+            val bytes = connection.inputStream.use { it.readBytes() }
+            if (decode(bytes) == null) return null // not an image (error page, captive portal)
+            val f = file(source, key)
+            f.parentFile?.mkdirs()
+            // Write then rename, so a crash never leaves a truncated tile behind.
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            tmp.writeBytes(bytes)
+            tmp.renameTo(f)
+            bytes
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun decode(bytes: ByteArray): ImageBitmap? =
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+
+    private fun cacheKey(source: TileSource, key: TileKey) = "${source.id}/${key.z}/${key.x}/${key.y}"
+}
