@@ -793,119 +793,119 @@ class _HudScreenState extends State<HudScreen> {
   }
 
   void _onTelemetry(dynamic data) {
-      if (!mounted || _isPaused) return;
+    if (!mounted || _isPaused) return;
 
-      final double lat = ((data['lat'] ?? 0.0) as num).toDouble();
-      final double lng = ((data['lng'] ?? 0.0) as num).toDouble();
-      final double alt = ((data['alt'] ?? data['altitude'] ?? 0.0) as num).toDouble();
-      final double acc = ((data['acc'] ?? data['accuracy'] ?? 0.0) as num).toDouble();
-      final double speed = ((data['speed'] ?? 0.0) as num).toDouble();
+    final double lat = ((data['lat'] ?? 0.0) as num).toDouble();
+    final double lng = ((data['lng'] ?? 0.0) as num).toDouble();
+    final double alt = ((data['alt'] ?? data['altitude'] ?? 0.0) as num).toDouble();
+    final double acc = ((data['acc'] ?? data['accuracy'] ?? 0.0) as num).toDouble();
+    final double speed = ((data['speed'] ?? 0.0) as num).toDouble();
 
-      setState(() {
-        if (_points.isNotEmpty) {
-          final lastPoint = _points.last;
-          // Prefer the native service's drift-filtered total so the HUD matches the notification;
-          // fall back to the same filter locally for platforms that don't send it.
-          final nativeKm = DbService.nativeDistanceKm(data);
-          if (nativeKm != null) {
-            _distanceKm = nativeKm;
-          } else {
-            final d = _distanceBetween(lastPoint.x, lastPoint.y, lat, lng);
-            if (DbService.countsTowardDistance(speed, d)) _distanceKm += d;
-          }
-
-          _elevation.add(alt);
-          _totalAscent = _elevation.gain;
-          _totalDescent = _elevation.loss;
-        }
-
-        _points.add(Point(lat, lng));
-        if (_isReturning) {
-          _markTurnaround();
-          _returnRemainingKm = _returnPath?.remainingKm(lat, lng) ?? 0.0;
-        }
-        _currentSpeed = speed;
-        _altitude = alt;
-        _accuracy = acc;
-
-        _chartSamples.add(TelemetrySample(
-          distanceKm: _distanceKm,
-          elapsedSeconds: _elapsed.inSeconds.toDouble(),
-          speedKmh: speed * 3.6,
-          altitudeMeters: alt,
-          // Only real sensor readings are recorded; demo values stay out of the workout.
-          heartRateBpm: _sensorData.isLive && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
-          cadenceRpm: _sensorData.isLive && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
-        ));
-
-        if (speed > _maxSpeed) _maxSpeed = speed;
-        if (alt < _minAltitude) _minAltitude = alt;
-        if (alt > _maxAltitude) _maxAltitude = alt;
-
-        if (_elapsed.inSeconds > 0) {
-          _avgSpeed = (_distanceKm * 1000) / _elapsed.inSeconds;
-        }
-
-        // Rally engine update
-        if (_rallyEngine != null) {
-          final wasOffRoute = _rallyState?.isOffRoute ?? false;
-          _rallyState = _rallyEngine!.updateNavigation(lat, lng);
-          if (_rallyState!.isOffRoute && !wasOffRoute) {
-            HapticFeedback.heavyImpact();
-          }
-        }
-
-        // P2P Mesh Telemetry Broadcast (Active only in Colab flavor)
-        if (PlatformService.isColabMode && P2pMeshService.instance.isActive) {
-          P2pMeshService.instance.updateLocalPosition(
-            lat: lat,
-            lng: lng,
-            speedKmh: speed * 3.6,
-            altitude: alt,
-          );
-        }
-
-        // Turn-back check on GPS point arrival
-        _checkTurnBack();
-
-        // Finish Line Arrival Check (Within 30 meters of Start Point after turning back)
-        if ((_freeRunReturning || _userDismissedTurnBack) && !_arrivedAtFinishLine && _points.length > 15 && _distanceKm > 0.15) {
-          final startPoint = _points.first;
-          final distToStartKm = _distanceBetween(startPoint.x, startPoint.y, lat, lng);
-          if (distToStartKm <= 0.03) { // 30 meters
-            _arrivedAtFinishLine = true;
-            _flashTimer?.cancel();
-            PlatformService.instance.triggerTurnBackAlert(activityType: widget.activityType);
-            _showFinishLineArrivalDialog();
-          }
-        }
-
-        // Speed/Pace Hysteresis (Scaled by rolling median distance)
-        final hysteresisTicks = _adaptiveHysteresisTicks;
-        if (_isSpeedMode) {
-          if (speed < _speedThresholdMps) {
-            _consecutivePaceTicks++;
-            _consecutiveSpeedTicks = 0;
-          } else {
-            _consecutivePaceTicks = 0;
-          }
-          if (_consecutivePaceTicks >= hysteresisTicks) {
-            _isSpeedMode = false;
-            _consecutivePaceTicks = 0;
-          }
+    setState(() {
+      if (_points.isNotEmpty) {
+        final lastPoint = _points.last;
+        // Prefer the native service's drift-filtered total so the HUD matches the notification;
+        // fall back to the same filter locally for platforms that don't send it.
+        final nativeKm = DbService.nativeDistanceKm(data);
+        if (nativeKm != null) {
+          _distanceKm = nativeKm;
         } else {
-          if (speed >= _speedThresholdMps) {
-            _consecutiveSpeedTicks++;
-            _consecutivePaceTicks = 0;
-          } else {
-            _consecutiveSpeedTicks = 0;
-          }
-          if (_consecutiveSpeedTicks >= hysteresisTicks) {
-            _isSpeedMode = true;
-            _consecutiveSpeedTicks = 0;
-          }
+          final d = _distanceBetween(lastPoint.x, lastPoint.y, lat, lng);
+          if (DbService.countsTowardDistance(speed, d)) _distanceKm += d;
         }
-      });
+
+        _elevation.add(alt);
+        _totalAscent = _elevation.gain;
+        _totalDescent = _elevation.loss;
+      }
+
+      _points.add(Point(lat, lng));
+      if (_isReturning) {
+        _markTurnaround();
+        _returnRemainingKm = _returnPath?.remainingKm(lat, lng) ?? 0.0;
+      }
+      _currentSpeed = speed;
+      _altitude = alt;
+      _accuracy = acc;
+
+      _chartSamples.add(TelemetrySample(
+        distanceKm: _distanceKm,
+        elapsedSeconds: _elapsed.inSeconds.toDouble(),
+        speedKmh: speed * 3.6,
+        altitudeMeters: alt,
+        // Only real sensor readings are recorded; demo values stay out of the workout.
+        heartRateBpm: _sensorData.isLive && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
+        cadenceRpm: _sensorData.isLive && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
+      ));
+
+      if (speed > _maxSpeed) _maxSpeed = speed;
+      if (alt < _minAltitude) _minAltitude = alt;
+      if (alt > _maxAltitude) _maxAltitude = alt;
+
+      if (_elapsed.inSeconds > 0) {
+        _avgSpeed = (_distanceKm * 1000) / _elapsed.inSeconds;
+      }
+
+      // Rally engine update
+      if (_rallyEngine != null) {
+        final wasOffRoute = _rallyState?.isOffRoute ?? false;
+        _rallyState = _rallyEngine!.updateNavigation(lat, lng);
+        if (_rallyState!.isOffRoute && !wasOffRoute) {
+          HapticFeedback.heavyImpact();
+        }
+      }
+
+      // P2P Mesh Telemetry Broadcast (Active only in Colab flavor)
+      if (PlatformService.isColabMode && P2pMeshService.instance.isActive) {
+        P2pMeshService.instance.updateLocalPosition(
+          lat: lat,
+          lng: lng,
+          speedKmh: speed * 3.6,
+          altitude: alt,
+        );
+      }
+
+      // Turn-back check on GPS point arrival
+      _checkTurnBack();
+
+      // Finish Line Arrival Check (Within 30 meters of Start Point after turning back)
+      if ((_freeRunReturning || _userDismissedTurnBack) && !_arrivedAtFinishLine && _points.length > 15 && _distanceKm > 0.15) {
+        final startPoint = _points.first;
+        final distToStartKm = _distanceBetween(startPoint.x, startPoint.y, lat, lng);
+        if (distToStartKm <= 0.03) { // 30 meters
+          _arrivedAtFinishLine = true;
+          _flashTimer?.cancel();
+          PlatformService.instance.triggerTurnBackAlert(activityType: widget.activityType);
+          _showFinishLineArrivalDialog();
+        }
+      }
+
+      // Speed/Pace Hysteresis (Scaled by rolling median distance)
+      final hysteresisTicks = _adaptiveHysteresisTicks;
+      if (_isSpeedMode) {
+        if (speed < _speedThresholdMps) {
+          _consecutivePaceTicks++;
+          _consecutiveSpeedTicks = 0;
+        } else {
+          _consecutivePaceTicks = 0;
+        }
+        if (_consecutivePaceTicks >= hysteresisTicks) {
+          _isSpeedMode = false;
+          _consecutivePaceTicks = 0;
+        }
+      } else {
+        if (speed >= _speedThresholdMps) {
+          _consecutiveSpeedTicks++;
+          _consecutivePaceTicks = 0;
+        } else {
+          _consecutiveSpeedTicks = 0;
+        }
+        if (_consecutiveSpeedTicks >= hysteresisTicks) {
+          _isSpeedMode = true;
+          _consecutiveSpeedTicks = 0;
+        }
+      }
+    });
   }
 
   @override
