@@ -72,10 +72,13 @@ fun TurnBackNavHost(app: TurnBackApp) {
                 sessionId = id,
                 onBack = { nav.popBackStack() },
                 onSaved = { newId ->
-                    nav.popBackStack(Routes.HISTORY, inclusive = false).let { inHistory ->
-                        if (!inHistory) nav.popBackStack(Routes.HOME, inclusive = false)
+                    // Back to History if we came from there, else Home; then show the result.
+                    val inHistory = nav.popBackStack(Routes.HISTORY, inclusive = false)
+                    if (!inHistory) nav.popBackStack(Routes.HOME, inclusive = false)
+                    when {
+                        newId != null -> nav.navigate(Routes.summary(newId))
+                        !inHistory -> nav.navigate(Routes.HISTORY) // several results: list them
                     }
-                    if (newId != null) nav.navigate(Routes.summary(newId)) else nav.navigate(Routes.HISTORY)
                 },
             )
         }

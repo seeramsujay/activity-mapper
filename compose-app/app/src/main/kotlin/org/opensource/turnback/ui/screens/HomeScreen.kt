@@ -91,19 +91,29 @@ fun HomeScreen(
 
     fun startWorkout() {
         starting = true
+        // Capture the choices once: chips stay tappable while the settings write suspends.
+        val selected = activity
+        val minutes = targetMinutes.toInt()
+        val buffer = bufferPct.toDouble()
         scope.launch {
-            val target = if (activity == ActivityType.FREE_RUN) 0 else targetMinutes.toInt() * 60
-            app.settings.update { it.copy(lastActivity = activity, lastTargetMinutes = targetMinutes.toInt(), lastBufferPct = bufferPct.toDouble()) }
-            app.controller.start(activity, target, bufferPct.toDouble())
+            val target = if (selected == ActivityType.FREE_RUN) 0 else minutes * 60
+            app.settings.update { it.copy(lastActivity = selected, lastTargetMinutes = minutes, lastBufferPct = buffer) }
+            val id = app.controller.start(selected, target, buffer)
             starting = false
-            onOpenHud()
+            if (id != null) onOpenHud()
+            else snackbar.showSnackbar("Precise location is required to record a workout.")
         }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        val location = result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        if (location) startWorkout()
-        else scope.launch { snackbar.showSnackbar("Location permission is required to record a workout.") }
+        when {
+            result[Manifest.permission.ACCESS_FINE_LOCATION] == true -> startWorkout()
+            // Approximate fixes are km-scale and fail the accuracy filter: nothing would be recorded.
+            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true -> scope.launch {
+                snackbar.showSnackbar("Recording needs precise location. Tap START again and choose \"Precise\".")
+            }
+            else -> scope.launch { snackbar.showSnackbar("Location permission is required to record a workout.") }
+        }
     }
 
     ScreenScaffold(
@@ -202,9 +212,9 @@ private fun requiredPermissions(): Array<String> = buildList {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
 }.toTypedArray()
 
+/** Precise location: approximate-only grants cannot record a track. */
 private fun hasLocation(context: Context): Boolean =
-    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 /** Offer "all the time" location once foreground location is granted, until granted or dismissed. */
 private fun shouldOfferBackground(context: Context): Boolean {

@@ -73,6 +73,7 @@ fun HudScreen(app: TurnBackApp, onBack: () -> Unit, onFinished: (Long) -> Unit) 
     var acknowledged by rememberSaveable(live.sessionId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var finishing by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     // No open session (it ended elsewhere): leave the HUD. While finishing, onFinished navigates.
     if (live.sessionId == null) {
@@ -94,8 +95,11 @@ fun HudScreen(app: TurnBackApp, onBack: () -> Unit, onFinished: (Long) -> Unit) 
     val elapsedMs = live.elapsedMs(now)
     val target = live.targetDurationSeconds
     val outboundLimit = TurnBackMath.outboundLimitSeconds(target, live.safetyBufferPct, live.activity)
-    val returnPath = remember(live.sessionId, live.turnIndex) {
-        live.turnIndex?.let { ReturnPath.fromTrack(live.track, it) }
+    // The outbound prefix can still be filling in (alarm fired before the first fix), so its
+    // available length is part of the key; once complete the path stays cached.
+    val outboundPoints = live.turnIndex?.let { minOf(live.track.size, it + 1) } ?: 0
+    val returnPath = remember(live.sessionId, live.turnIndex, outboundPoints) {
+        live.turnIndex?.takeIf { outboundPoints > 0 }?.let { ReturnPath.fromTrack(live.track, it) }
     }
     val remainingMeters = returnPath?.let { path -> live.lastPoint?.let { path.remainingMeters(it.lat, it.lng) } }
 
@@ -154,12 +158,18 @@ fun HudScreen(app: TurnBackApp, onBack: () -> Unit, onFinished: (Long) -> Unit) 
                         )
                     }
                     Text(live.gpsStatus, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                    notice?.let { Text(it, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold) }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {
                                 busy = true
                                 scope.launch {
-                                    if (live.isRecording) app.controller.pause() else app.controller.resume()
+                                    notice = null
+                                    if (live.isRecording) {
+                                        app.controller.pause()
+                                    } else if (!app.controller.resume()) {
+                                        notice = "Can't resume: precise location permission is off. Allow it in system settings."
+                                    }
                                     busy = false
                                 }
                             },

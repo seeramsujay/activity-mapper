@@ -40,6 +40,10 @@ fun SettingsScreen(app: TurnBackApp, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val s by app.settings.settings.collectAsState(initial = Settings())
     var customUrl by remember(s.customTileUrl) { mutableStateOf(s.customTileUrl) }
+    // Choosing "Custom server" is a draft until a valid URL is saved; the chips always show the
+    // source the map actually uses.
+    var editingCustom by remember { mutableStateOf(false) }
+    val effectiveId = if (s.tileSource.id.startsWith(TileSource.CUSTOM_ID)) TileSource.CUSTOM_ID else s.tileSource.id
     fun update(transform: (Settings) -> Settings) {
         scope.launch { app.settings.update(transform) }
     }
@@ -65,10 +69,18 @@ fun SettingsScreen(app: TurnBackApp, onBack: () -> Unit) {
             HorizontalDivider()
             Section("Display")
             Toggle("Imperial units (mi, ft)", s.imperialUnits) { v -> update { it.copy(imperialUnits = v) } }
-            Choice("Map", TileSource.builtins.map { it.id } + TileSource.CUSTOM_ID, s.tileSourceId, { id ->
+            Choice("Map", TileSource.builtins.map { it.id } + TileSource.CUSTOM_ID, if (editingCustom) TileSource.CUSTOM_ID else effectiveId, { id ->
                 TileSource.builtins.firstOrNull { it.id == id }?.label ?: "Custom server"
-            }) { v -> update { it.copy(tileSourceId = v) } }
-            if (s.tileSourceId == TileSource.CUSTOM_ID) {
+            }) { v ->
+                if (v == TileSource.CUSTOM_ID && !TileSource.isValidTemplate(s.customTileUrl)) {
+                    editingCustom = true
+                } else {
+                    editingCustom = false
+                    update { it.copy(tileSourceId = v) }
+                }
+            }
+            if (editingCustom || effectiveId == TileSource.CUSTOM_ID) {
+                if (editingCustom) Text("${s.tileSource.label} stays active until a valid URL is saved.")
                 OutlinedTextField(
                     value = customUrl,
                     onValueChange = { customUrl = it },
@@ -79,7 +91,10 @@ fun SettingsScreen(app: TurnBackApp, onBack: () -> Unit) {
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { update { it.copy(customTileUrl = customUrl.trim()) } },
+                        onClick = {
+                            editingCustom = false
+                            update { it.copy(customTileUrl = customUrl.trim(), tileSourceId = TileSource.CUSTOM_ID) }
+                        },
                         enabled = TileSource.isValidTemplate(customUrl.trim()),
                     ) { Text("Save URL") }
                 }
