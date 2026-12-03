@@ -15,8 +15,8 @@ import UserNotifications
 class LocationService: NSObject, CLLocationManagerDelegate {
     static let shared = LocationService()
 
-    // Direct in-memory event stream hook to AppDelegate (lat, lng, alt, acc, speed, timestampMs)
-    static var telemetryListener: ((Double, Double, Double, Double, Double, Double) -> Void)?
+    // Direct in-memory event stream hook to AppDelegate (lat, lng, alt, acc, speed, timestampMs, distanceM)
+    static var telemetryListener: ((Double, Double, Double, Double, Double, Double, Double) -> Void)?
 
     private static let tickInterval: TimeInterval = 3
     private static let elapsedSaveEveryTicks = 10 // ~30 s
@@ -283,7 +283,8 @@ class LocationService: NSObject, CLLocationManagerDelegate {
             location.altitude,
             location.horizontalAccuracy,
             speed,
-            timestampMs
+            timestampMs,
+            totalDistanceMeters
         )
 
         checkTurnBackThreshold()

@@ -295,7 +295,7 @@ class DbService {
     final db = await database;
     final rows = await db.query(
       'points',
-      columns: ['lat', 'lng'],
+      columns: ['lat', 'lng', 'speed'],
       where: 'session_id = ?',
       whereArgs: [sessionId],
       orderBy: 'timestamp ASC',
@@ -310,18 +310,43 @@ class DbService {
     return dist;
   }
 
-  /// Sums the Haversine length (km) of an ordered list of `lat`/`lng` point rows.
+  /// Below this speed a step is treated as GPS drift while standing still (matches the native
+  /// GpsLoggingService.kt and LocationService.swift accumulators).
+  static const double restingSpeedMps = 0.2;
+
+  /// Steps shorter than this (km) are jitter, not movement (0.5 m, as in the native services).
+  static const double minStepKm = 0.0005;
+
+  /// Whether a step of [stepKm] reached at [speedMps] counts as distance travelled.
+  ///
+  /// Rows without a speed (null) are judged on step length only.
+  static bool countsTowardDistance(double? speedMps, double stepKm) =>
+      (speedMps == null || speedMps > restingSpeedMps) && stepKm > minStepKm;
+
+  /// Moving track length (km) of an ordered list of `lat`/`lng`(/`speed`) point rows.
+  ///
+  /// Applies the same drift filter as the native services, so the HUD, the dashboard, history
+  /// and the tracking notification all report the same distance.
   static double trackDistanceKm(List<Map<String, dynamic>> points) {
     double dist = 0.0;
     for (int i = 1; i < points.length; i++) {
-      dist += calculateDistanceKm(
+      final step = calculateDistanceKm(
         (points[i - 1]['lat'] as num).toDouble(),
         (points[i - 1]['lng'] as num).toDouble(),
         (points[i]['lat'] as num).toDouble(),
         (points[i]['lng'] as num).toDouble(),
       );
+      if (countsTowardDistance((points[i]['speed'] as num?)?.toDouble(), step)) {
+        dist += step;
+      }
     }
     return dist;
+  }
+
+  /// Distance (km) reported by the native GPS service in a telemetry event, if present.
+  static double? nativeDistanceKm(dynamic event) {
+    final value = event is Map ? event['distanceM'] : null;
+    return value is num ? value.toDouble() / 1000.0 : null;
   }
 
   /// Returns the total number of stored GPS points across all sessions.

@@ -178,7 +178,7 @@ extension AppDelegate: FlutterStreamHandler {
   func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
     self.eventSink = events
 
-    LocationService.telemetryListener = { [weak self] lat, lng, alt, acc, speed, timestamp in
+    LocationService.telemetryListener = { [weak self] lat, lng, alt, acc, speed, timestamp, distanceM in
       // Dispatch back to main UI thread to prevent synchronization issues in Flutter
       DispatchQueue.main.async {
         self?.eventSink?([
@@ -191,6 +191,8 @@ extension AppDelegate: FlutterStreamHandler {
           "speed": speed,
           "time": Int64(timestamp),
           "timestamp": Int64(timestamp),
+          // Drift-filtered distance; the HUD shows this instead of re-summing fixes.
+          "distanceM": distanceM,
         ])
       }
     }

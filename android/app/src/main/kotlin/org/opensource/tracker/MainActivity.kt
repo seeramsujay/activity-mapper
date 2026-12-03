@@ -394,7 +394,7 @@ class MainActivity : FlutterActivity() {
                     eventSink = events
                     
                     // Bind native telemetry listener
-                    GpsLoggingService.telemetryListener = { lat, lng, alt, acc, speed, time ->
+                    GpsLoggingService.telemetryListener = { lat, lng, alt, acc, speed, time, distanceM ->
                         // Ensure we post updates back to the UI thread main looper
                         runOnUiThread {
                             eventSink?.success(mapOf(
@@ -406,7 +406,9 @@ class MainActivity : FlutterActivity() {
                                 "accuracy" to acc.toDouble(),
                                 "speed" to speed.toDouble(),
                                 "time" to time,
-                                "timestamp" to time
+                                "timestamp" to time,
+                                // Drift-filtered distance; the HUD shows this instead of re-summing fixes.
+                                "distanceM" to distanceM
                             ))
                         }
                     }

@@ -594,12 +594,13 @@ class _HudScreenState extends State<HudScreen> {
       final p = storedPoints[i];
       if (i > 0) {
         final prev = storedPoints[i - 1];
-        runningKm += _distanceBetween(
+        final step = _distanceBetween(
           (prev['lat'] as num).toDouble(),
           (prev['lng'] as num).toDouble(),
           (p['lat'] as num).toDouble(),
           (p['lng'] as num).toDouble(),
         );
+        if (DbService.countsTowardDistance((p['speed'] as num?)?.toDouble(), step)) runningKm += step;
       }
       samples.add(TelemetrySample(
         distanceKm: runningKm,
@@ -664,13 +665,13 @@ class _HudScreenState extends State<HudScreen> {
 
       if (i > 0) {
         final prev = points[i - 1];
-        dist += _distanceBetween(
+        final step = _distanceBetween(
           (prev['lat'] as num).toDouble(),
           (prev['lng'] as num).toDouble(),
           (p['lat'] as num).toDouble(),
           (p['lng'] as num).toDouble(),
         );
-
+        if (DbService.countsTowardDistance(speed, step)) dist += step;
       }
       elevation.add(alt);
     }
@@ -741,8 +742,15 @@ class _HudScreenState extends State<HudScreen> {
       setState(() {
         if (_points.isNotEmpty) {
           final lastPoint = _points.last;
-          final d = _distanceBetween(lastPoint.x, lastPoint.y, lat, lng);
-          _distanceKm += d;
+          // Prefer the native service's drift-filtered total so the HUD matches the notification;
+          // fall back to the same filter locally for platforms that don't send it.
+          final nativeKm = DbService.nativeDistanceKm(data);
+          if (nativeKm != null) {
+            _distanceKm = nativeKm;
+          } else {
+            final d = _distanceBetween(lastPoint.x, lastPoint.y, lat, lng);
+            if (DbService.countsTowardDistance(speed, d)) _distanceKm += d;
+          }
 
           _elevation.add(alt);
           _totalAscent = _elevation.gain;

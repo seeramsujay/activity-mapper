@@ -172,10 +172,15 @@ class _SetupScreenState extends State<SetupScreen> {
 
       final double lat = ((event['lat'] ?? 0.0) as num).toDouble();
       final double lng = ((event['lng'] ?? 0.0) as num).toDouble();
+      final double speed = ((event['speed'] ?? 0.0) as num).toDouble();
 
       setState(() {
-        if (lastLat != null && lastLng != null) {
-          _activeDistanceKm += _distanceBetween(lastLat!, lastLng!, lat, lng);
+        final nativeKm = DbService.nativeDistanceKm(event);
+        if (nativeKm != null) {
+          _activeDistanceKm = nativeKm;
+        } else if (lastLat != null && lastLng != null) {
+          final step = _distanceBetween(lastLat!, lastLng!, lat, lng);
+          if (DbService.countsTowardDistance(speed, step)) _activeDistanceKm += step;
         }
         lastLat = lat;
         lastLng = lng;

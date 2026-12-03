@@ -67,7 +67,7 @@ class GpsLoggingService : Service(), LocationListener {
             private set
 
         // Direct callback hook to MainActivity (fast, in-process telemetry stream)
-        var telemetryListener: ((lat: Double, lng: Double, alt: Double, acc: Float, speed: Float, time: Long) -> Unit)? = null
+        var telemetryListener: ((lat: Double, lng: Double, alt: Double, acc: Float, speed: Float, time: Long, distanceM: Double) -> Unit)? = null
     }
 
     private lateinit var locationManager: LocationManager
@@ -488,7 +488,8 @@ class GpsLoggingService : Service(), LocationListener {
             mslAltitude,
             location.accuracy,
             speedMps.toFloat(),
-            location.time
+            location.time,
+            totalDistanceMeters
         )
 
         // 8. Asymmetric Fatigue Turn-Back Logic

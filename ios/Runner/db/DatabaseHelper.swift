@@ -199,7 +199,7 @@ class DatabaseHelper {
     func accumulatedDistanceMeters(sessionId: Int) -> Double {
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
-        guard sqlite3_prepare_v2(db, "SELECT lat, lng FROM points WHERE session_id = ? ORDER BY timestamp ASC;", -1, &statement, nil) == SQLITE_OK else {
+        guard sqlite3_prepare_v2(db, "SELECT lat, lng, speed FROM points WHERE session_id = ? ORDER BY timestamp ASC;", -1, &statement, nil) == SQLITE_OK else {
             return 0
         }
         sqlite3_bind_int64(statement, 1, Int64(sessionId))
@@ -207,8 +207,11 @@ class DatabaseHelper {
         var previous: TrackCoordinate?
         while sqlite3_step(statement) == SQLITE_ROW {
             let current = TrackCoordinate(lat: sqlite3_column_double(statement, 0), lng: sqlite3_column_double(statement, 1))
+            let speed = sqlite3_column_double(statement, 2)
             if let prev = previous {
-                total += prev.distance(to: current)
+                // Same drift filter as live accumulation (speed > 0.2 m/s and step > 0.5 m).
+                let step = prev.distance(to: current)
+                if speed > 0.2 && step > 0.5 { total += step }
             }
             previous = current
         }
