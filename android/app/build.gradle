@@ -59,8 +59,6 @@ android {
     productFlavors {
         offline {
             dimension "mode"
-            // Plain `flutter run` / `flutter build apk` (no --flavor) builds this flavor.
-            isDefault true
             applicationId "com.sujayseeram.turnback.offline"
             manifestPlaceholders = [appName: "TurnBack"]
             versionNameSuffix "-offline"

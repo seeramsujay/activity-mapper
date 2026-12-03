@@ -143,7 +143,7 @@ flutter build apk --debug --flavor offline -t lib/main_offline.dart
 # Offline tracker + LAN/hotspot group mesh + Strava hand-off
 flutter build apk --debug --flavor colab -t lib/main_colab.dart
 ```
-`offline` is the default flavor, so a plain `flutter run` also works.
+Android builds always need `--flavor`; for a debug run use `flutter run --flavor offline -t lib/main_offline.dart`. (A Flutter-level `default-flavor` is not set because iOS has no flavors.)
 Outputs: `build/app/outputs/flutter-apk/app-offline-debug.apk` and `app-colab-debug.apk`.
 
 For a signed release build, create a keystore and `android/key.properties` (both git-ignored):
