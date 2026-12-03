@@ -9,6 +9,9 @@ import Flutter
 
   private var eventSink: FlutterEventSink?
 
+  /// Completes saveFileToDownloads once the user confirms or cancels the Files picker.
+  private var pendingSaveResult: FlutterResult?
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -165,8 +168,9 @@ import Flutter
   }
 
   /// iOS has no public Downloads folder: presents the system "Save to Files" picker so the user
-  /// chooses where the copy goes (iCloud Drive, On My iPhone, ...). Returns the source path once
-  /// the picker is shown; the app's own Documents folder (with the live database) stays private.
+  /// chooses where the copy goes (iCloud Drive, On My iPhone, ...). Answers only after the user
+  /// confirms (with the chosen location) or cancels (CANCELLED error). The app's own Documents
+  /// folder, with the live database, stays private.
   private func handleSaveToFiles(args: [String: Any], controller: FlutterViewController, result: @escaping FlutterResult) {
     guard let filePath = args["filePath"] as? String else {
       result(FlutterError(code: "INVALID_PATH", message: "File path is required", details: nil))
@@ -176,9 +180,24 @@ import Flutter
       result(FlutterError(code: "FILE_NOT_FOUND", message: "File does not exist: \(filePath)", details: nil))
       return
     }
+    // A previous picker that never reported back: release its caller before starting another.
+    pendingSaveResult?(FlutterError(code: "CANCELLED", message: "Superseded by a new save", details: nil))
+    pendingSaveResult = result
     let picker = UIDocumentPickerViewController(forExporting: [URL(fileURLWithPath: filePath)], asCopy: true)
+    picker.delegate = self
     controller.present(picker, animated: true, completion: nil)
-    result(filePath)
+  }
+}
+
+extension AppDelegate: UIDocumentPickerDelegate {
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    pendingSaveResult?(urls.first?.path)
+    pendingSaveResult = nil
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    pendingSaveResult?(FlutterError(code: "CANCELLED", message: "Save cancelled", details: nil))
+    pendingSaveResult = nil
   }
 }
 

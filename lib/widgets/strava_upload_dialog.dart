@@ -49,7 +49,8 @@ class _StravaUploadDialogState extends State<StravaUploadDialog> {
         if (dest != null) {
           _savedLocation = dest;
         } else {
-          _error = 'Could not save the TCX file. Try Export > TCX and share it instead.';
+          // Also reached when the user cancels the iOS Files picker.
+          _error = 'TCX file not saved. You can also use "Quick Share GPX File" from the track menu.';
         }
       });
     } catch (e) {
