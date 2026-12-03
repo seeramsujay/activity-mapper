@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.opensource.turnback.domain.Geo
 import org.opensource.turnback.domain.TrackEditor
@@ -21,7 +22,7 @@ class SessionRepository(private val db: TrackDatabase) {
     private val changes = MutableStateFlow(0L)
 
     fun notifyChanged() {
-        changes.value = changes.value + 1
+        changes.update { it + 1 }
     }
 
     /** Completed and open sessions with their moving distance, newest first. */
