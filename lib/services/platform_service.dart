@@ -32,6 +32,9 @@ class PlatformService {
       return granted ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -42,6 +45,9 @@ class PlatformService {
           .invokeMethod<bool>('requestPermissions');
       return granted ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -77,6 +83,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException catch (e) {
       debugPrint("Failed to start tracking service: ${e.message}");
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -122,6 +131,9 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to set Google Maps mode: ${e.message}");
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -134,6 +146,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException catch (e) {
       debugPrint("Failed to stop tracking service: ${e.message}");
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -148,6 +163,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -159,6 +177,9 @@ class PlatformService {
       });
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -172,6 +193,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -183,6 +207,9 @@ class PlatformService {
       });
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -198,6 +225,9 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to share file: ${e.message}");
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -211,6 +241,9 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to save to downloads: ${e.message}");
       return null;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return null;
     }
   }
 
@@ -220,6 +253,9 @@ class PlatformService {
       final bool? success = await _controlChannel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
