@@ -399,8 +399,12 @@ class TrackingService : Service() {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         sessionId = prefs.getLong("session_id", -1)
         if (sessionId < 0) return false
-        elapsedBaseMs = prefs.getLong("elapsed_base_ms", 0)
-        segmentStartWallMs = prefs.getLong("segment_start_wall_ms", System.currentTimeMillis())
+        // The process may have been dead for a while: that time is not active time. Resume from
+        // the last persisted active total (saved every ~30 s and on stop) with a fresh segment
+        // clock, the same way a restart already begins a new recording segment.
+        val saved = db.getSession(sessionId)?.activeElapsedMs ?: 0L
+        elapsedBaseMs = maxOf(saved, prefs.getLong("elapsed_base_ms", 0))
+        segmentStartWallMs = System.currentTimeMillis()
         config = TrackingConfig.decode(prefs.getString("config", null))
         return true
     }
