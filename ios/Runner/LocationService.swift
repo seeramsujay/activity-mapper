@@ -43,7 +43,9 @@ class LocationService: NSObject, CLLocationManagerDelegate {
     private var elapsedBaseMs: Int64 = 0
     private var segmentStart: Date?
     private var totalDistanceMeters = 0.0
-    private var lastStoredLocation: CLLocation?
+    // Last point written to the DB, as stored (Kalman-filtered). Distance is measured between
+    // stored points, so the live total equals any total rebuilt from the points table.
+    private var lastStored: TrackCoordinate?
     private var lastAcceptedTimestampMs = 0.0
     private var tickTimer: Timer?
     private var ticksSinceElapsedSave = 0
@@ -155,7 +157,9 @@ class LocationService: NSObject, CLLocationManagerDelegate {
         self.hapticAlarms = hapticAlarms
         self.elapsedBaseMs = max(0, elapsedBaseMs)
         self.segmentStart = Date()
-        self.lastStoredLocation = nil
+        // Continue from the last stored point: a gap covered while paused is then counted live
+        // exactly as accumulatedDistanceMeters / DbService.trackDistanceKm count it later.
+        self.lastStored = DatabaseHelper.shared.lastPoint(sessionId: sessionId)
         self.lastAcceptedTimestampMs = 0
         self.ticksSinceElapsedSave = 0
         self.turnBackAlerted = DatabaseHelper.shared.isTurnBackTriggered(sessionId: sessionId)
@@ -253,9 +257,10 @@ class LocationService: NSObject, CLLocationManagerDelegate {
         )
 
         // Minimum distance between stored points, and distance accumulation that ignores
-        // stationary drift (same thresholds as the Android service).
-        if let lastStored = lastStoredLocation {
-            let step = location.distance(from: lastStored)
+        // stationary drift (same thresholds as the Android service), both on stored coordinates.
+        let current = TrackCoordinate(lat: filteredLat, lng: filteredLng)
+        if let previous = lastStored {
+            let step = previous.distance(to: current)
             if minDistanceMeters > 0 && step < minDistanceMeters {
                 checkTurnBackThreshold()
                 return
@@ -264,7 +269,7 @@ class LocationService: NSObject, CLLocationManagerDelegate {
                 totalDistanceMeters += step
             }
         }
-        lastStoredLocation = location
+        lastStored = current
 
         // CLLocation.altitude is already mean-sea-level on iOS.
         DatabaseHelper.shared.insertPoint(

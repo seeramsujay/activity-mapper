@@ -147,6 +147,16 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         return totalActiveMs
     }
 
+    /** Latest stored (lat, lng) of a session, or null if it has no points yet. */
+    fun getLastPoint(sessionId: Int): Pair<Double, Double>? {
+        readableDatabase.rawQuery(
+            "SELECT lat, lng FROM points WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            return if (c.moveToFirst()) Pair(c.getDouble(0), c.getDouble(1)) else null
+        }
+    }
+
     /** True if either the Flutter HUD or this service already fired the turn-back alarm. */
     fun isTurnBackTriggered(sessionId: Int): Boolean {
         readableDatabase.rawQuery(

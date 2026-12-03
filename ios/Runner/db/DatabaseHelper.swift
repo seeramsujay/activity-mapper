@@ -195,6 +195,18 @@ class DatabaseHelper {
         sqlite3_step(statement)
     }
 
+    /// Latest stored coordinate of a session, or nil if it has no points yet.
+    func lastPoint(sessionId: Int) -> TrackCoordinate? {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "SELECT lat, lng FROM points WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1;", -1, &statement, nil) == SQLITE_OK else {
+            return nil
+        }
+        sqlite3_bind_int64(statement, 1, Int64(sessionId))
+        guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+        return TrackCoordinate(lat: sqlite3_column_double(statement, 0), lng: sqlite3_column_double(statement, 1))
+    }
+
     /// Sums the stored track length so a restarted service resumes its distance counter.
     func accumulatedDistanceMeters(sessionId: Int) -> Double {
         var statement: OpaquePointer?
