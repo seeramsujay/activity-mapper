@@ -247,6 +247,18 @@ class PlatformService {
     }
   }
 
+  /// Opens an https URL in the system browser. Returns false if no app could open it.
+  Future<bool> openUrl(String url) async {
+    try {
+      final bool? success = await _controlChannel.invokeMethod<bool>('openUrl', {'url': url});
+      return success ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Requests battery optimization exemption so background GPS tracking isn't killed.
   Future<bool> requestIgnoreBatteryOptimizations() async {
     try {

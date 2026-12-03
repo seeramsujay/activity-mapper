@@ -399,8 +399,8 @@ class TrackMagicSheet extends StatelessWidget {
                 _buildActionTile(
                   icon: Icons.cloud_upload_outlined,
                   iconColor: const Color(0xFFFF5722),
-                  title: 'Upload to Strava',
-                  subtitle: 'Sync GPS polyline, pace splits, and elevation directly',
+                  title: 'Send to Strava',
+                  subtitle: 'Save a TCX file and upload it on strava.com',
                   textColor: textColor,
                   surfaceBg: surfaceBg,
                   borderColor: borderColor,

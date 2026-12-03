@@ -80,6 +80,14 @@ import Flutter
         guard let url = URL(string: "music://") else { result(false); return }
         UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
 
+      case "openUrl":
+        // Only web links: this channel must not open arbitrary URL schemes.
+        guard let raw = args["url"] as? String, raw.hasPrefix("https://"), let url = URL(string: raw) else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(url, options: [:]) { opened in result(opened) }
+
       case "requestIgnoreBatteryOptimizations":
         // iOS has no per-app battery exemption; background location mode already covers tracking.
         result(true)
