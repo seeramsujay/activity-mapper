@@ -314,11 +314,18 @@ class LocationService: NSObject, CLLocationManagerDelegate {
         let outboundLimitSeconds = (Double(targetDurationSeconds) / (1.0 + sBuffer * gamma)).rounded()
         guard Double(activeElapsedMs() / 1000) >= outboundLimitSeconds else { return }
 
-        turnBackAlerted = true
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         // The Flutter HUD may have fired already (it claims the same flag): never double-alarm.
-        guard DatabaseHelper.shared.claimTurnBack(sessionId: sessionId, timestampMs: nowMs) else { return }
-        LocationService.fireTurnBackAlert(activityType: activityType, audio: audioAlarms, haptics: hapticAlarms)
+        // Latch locally only once the database confirms a claim, so a failed write is retried.
+        switch DatabaseHelper.shared.claimTurnBack(sessionId: sessionId, timestampMs: nowMs) {
+        case .claimed:
+            turnBackAlerted = true
+            LocationService.fireTurnBackAlert(activityType: activityType, audio: audioAlarms, haptics: hapticAlarms)
+        case .alreadyClaimed:
+            turnBackAlerted = true
+        case .failed:
+            break
+        }
     }
 
     /// Turn-back alarm: a system alert sound (skipped for walks/hikes, like Android), a haptic

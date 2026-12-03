@@ -170,17 +170,27 @@ class DatabaseHelper {
         return sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_type(statement, 0) != SQLITE_NULL
     }
 
-    /// Atomically claims the turn-back alarm. Returns true only if this call set the flag,
-    /// mirroring `DbService.markTurnBackTriggered`, so the alarm never sounds twice.
-    func claimTurnBack(sessionId: Int, timestampMs: Int64) -> Bool {
+    enum TurnBackClaim {
+        /// This call set the flag: sound the alarm.
+        case claimed
+        /// The flag was already set (the Flutter HUD fired first): stay silent.
+        case alreadyClaimed
+        /// The database could not be read or written: retry on the next tick.
+        case failed
+    }
+
+    /// Atomically claims the turn-back alarm, mirroring `DbService.markTurnBackTriggered`, so the
+    /// alarm never sounds twice and a temporary database error never suppresses it.
+    func claimTurnBack(sessionId: Int, timestampMs: Int64) -> TurnBackClaim {
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         let sql = "UPDATE sessions SET turn_back_triggered_at = ? WHERE id = ? AND turn_back_triggered_at IS NULL;"
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return .failed }
         sqlite3_bind_int64(statement, 1, timestampMs)
         sqlite3_bind_int64(statement, 2, Int64(sessionId))
-        guard sqlite3_step(statement) == SQLITE_DONE else { return false }
-        return sqlite3_changes(db) > 0
+        guard sqlite3_step(statement) == SQLITE_DONE else { return .failed }
+        if sqlite3_changes(db) > 0 { return .claimed }
+        return isTurnBackTriggered(sessionId: sessionId) ? .alreadyClaimed : .failed
     }
 
     /// Persists the active workout time so it survives the app being suspended or killed.
