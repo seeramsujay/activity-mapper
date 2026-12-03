@@ -35,7 +35,8 @@ class SetupScreen extends StatefulWidget {
 /// State controller for the [SetupScreen], managing lifetime analytics.
 class _SetupScreenState extends State<SetupScreen> {
 
-  bool get isColab => !widget.isOfflineOnly && PlatformService.isColabMode;
+  // Single source of truth, configured by the entry point (runTurnBackApp).
+  bool get isColab => PlatformService.isColabMode;
 
   // Lifetime stats
   List<Map<String, dynamic>> _completedSessions = [];

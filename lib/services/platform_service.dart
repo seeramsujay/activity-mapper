@@ -15,8 +15,16 @@ class PlatformService {
 
   PlatformService._init();
 
-  /// Returns true if the build is running the Colab P2P flavor.
-  static bool get isColabMode => appFlavor == 'colab';
+  static bool? _colabOverride;
+
+  /// Set once by the entry point (see `runTurnBackApp`), so every screen agrees on whether the
+  /// collaboration features (P2P mesh, Strava hand-off, online tiles) are on.
+  ///
+  /// `null` falls back to the Android build flavor (`--flavor colab`).
+  static void configureColab(bool? enabled) => _colabOverride = enabled;
+
+  /// The single switch for collaboration features.
+  static bool get isColabMode => _colabOverride ?? appFlavor == 'colab';
 
   /// Returns true if the build is running the pure Offline flavor.
   static bool get isOfflineMode => !isColabMode;
