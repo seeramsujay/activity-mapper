@@ -72,7 +72,7 @@ class SessionController(
             db.updateStatus(id, SessionStatus.PAUSED)
         }
         context.stopService(Intent(context, TrackingService::class.java))
-        LiveTracking.update { it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = elapsed) }
+        LiveTracking.update { it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = elapsed, gpsStatus = "Paused") }
         repository.notifyChanged()
     }
 

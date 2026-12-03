@@ -219,7 +219,7 @@ class TrackingService : Service() {
         clearState()
         if (wasRunning) {
             val elapsed = activeElapsedMs()
-            LiveTracking.update { if (it.sessionId == sessionId) it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = elapsed) else it }
+            LiveTracking.update { if (it.sessionId == sessionId) it.copy(isRecording = false, segmentStartWallMs = null, elapsedBaseMs = elapsed, gpsStatus = "Paused") else it }
         }
         super.onDestroy()
     }
