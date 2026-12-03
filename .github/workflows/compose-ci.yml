@@ -26,6 +26,4 @@ jobs:
 
       # Gradle runs on the preinstalled JDK 17; the build's toolchain also compiles with 17.
       - name: Test, lint, build
-        env:
-          JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
-        run: ./gradlew --console=plain testDebugUnitTest lintDebug assembleDebug
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain testDebugUnitTest lintDebug assembleDebug
