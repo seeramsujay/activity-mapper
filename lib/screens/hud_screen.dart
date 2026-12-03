@@ -509,6 +509,10 @@ class _HudScreenState extends State<HudScreen> {
         _flashTimer?.cancel();
         _turnBackTriggered = false;
         _userDismissedTurnBack = false;
+        // A new countdown means a new outbound leg: the next alarm captures a fresh turnaround.
+        _turnIndex = null;
+        _returnPath = null;
+        _returnRemainingKm = 0.0;
       }
     });
     return true;

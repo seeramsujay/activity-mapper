@@ -551,7 +551,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           Expanded(
                             child: ElevatedButton.icon(
                               style: ElevatedButton.styleFrom(
-                                backgroundColor: BleSensorService.instance.isConnected ? const Color(0xFFDC2626) : accentColor,
+                                backgroundColor: BleSensorService.instance.isSimulating ? const Color(0xFFDC2626) : accentColor,
                                 foregroundColor: Colors.white,
                                 padding: const EdgeInsets.symmetric(vertical: 12),
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -560,16 +560,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               onPressed: () {
                                 HapticFeedback.selectionClick();
                                 setState(() {
-                                  if (BleSensorService.instance.isConnected) {
+                                  if (BleSensorService.instance.isSimulating) {
                                     BleSensorService.instance.disconnect();
                                   } else {
                                     BleSensorService.instance.startSimulation();
                                   }
                                 });
                               },
-                              icon: Icon(BleSensorService.instance.isConnected ? Icons.bluetooth_disabled : Icons.bluetooth_connected, size: 18),
+                              icon: Icon(BleSensorService.instance.isSimulating ? Icons.bluetooth_disabled : Icons.bluetooth_connected, size: 18),
                               label: Text(
-                                BleSensorService.instance.isConnected ? 'STOP DEMO DATA' : 'SHOW DEMO DATA',
+                                BleSensorService.instance.isSimulating ? 'STOP DEMO DATA' : 'SHOW DEMO DATA',
                                 style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 0.6),
                               ),
                             ),
