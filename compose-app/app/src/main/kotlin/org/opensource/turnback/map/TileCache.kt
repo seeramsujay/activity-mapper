@@ -37,6 +37,7 @@ class TileCache(context: Context) {
         const val MAX_TILES_PER_PACK = 3000
         private const val PACK_REQUEST_SPACING_MS = 250L
         private const val TIMEOUT_MS = 10_000
+        private const val HTTP_TOO_MANY_REQUESTS = 429
     }
 
     private val root = File(context.filesDir, "tiles")
@@ -75,24 +76,32 @@ class TileCache(context: Context) {
         }
     }
 
+    /** Outcome of [downloadPack]: tiles now on disk, and the HTTP code if the server refused more. */
+    data class PackResult(val stored: Int, val refusedWithCode: Int? = null)
+
     /**
      * Downloads every missing tile of [keys] (already capped by the caller) one at a time.
-     * Returns the number of tiles now on disk. Reports progress as (done, total).
+     * Stops at the first 403 or 429: the server has refused or rate-limited us, and continuing
+     * would only hammer it. Reports progress as (done, total).
      */
-    suspend fun downloadPack(source: TileSource, keys: List<TileKey>, onProgress: (Int, Int) -> Unit): Int =
+    suspend fun downloadPack(source: TileSource, keys: List<TileKey>, onProgress: (Int, Int) -> Unit): PackResult =
         withContext(Dispatchers.IO) {
             require(source.allowsBulkDownload) { "${source.label} does not allow bulk downloads" }
             var stored = 0
-            keys.forEachIndexed { i, key ->
+            for ((i, key) in keys.withIndex()) {
                 coroutineContext.ensureActive()
                 val lock = keyLocks.getOrPut(cacheKey(source, key)) { Mutex() }
-                val ok = lock.withLock { file(source, key).exists() || download(source, key) != null }
+                val ok = try {
+                    lock.withLock { file(source, key).exists() || download(source, key, failOnRefusal = true) != null }
+                } catch (e: TileServerRefused) {
+                    return@withContext PackResult(stored, e.code)
+                }
                 if (ok) stored++
                 else delay(PACK_REQUEST_SPACING_MS) // back off a little more after a failure
                 onProgress(i + 1, keys.size)
                 delay(PACK_REQUEST_SPACING_MS)
             }
-            stored
+            PackResult(stored)
         }
 
     /** Total bytes and file count of the tile cache. */
@@ -108,7 +117,11 @@ class TileCache(context: Context) {
         root.deleteRecursively()
     }
 
-    private fun download(source: TileSource, key: TileKey, ifModifiedSince: Long? = null): ByteArray? {
+    /**
+     * Fetches one tile and stores it. Returns null on any failure; with [failOnRefusal], a 403 or
+     * 429 throws [TileServerRefused] instead so a bulk download can stop.
+     */
+    private fun download(source: TileSource, key: TileKey, ifModifiedSince: Long? = null, failOnRefusal: Boolean = false): ByteArray? {
         val connection = (URL(source.url(key.z, key.x, key.y)).openConnection() as HttpURLConnection).apply {
             setRequestProperty("User-Agent", USER_AGENT)
             ifModifiedSince?.let { this.ifModifiedSince = it }
@@ -123,6 +136,7 @@ class TileCache(context: Context) {
                 f.setLastModified(System.currentTimeMillis())
                 return f.readBytes()
             }
+            if (failOnRefusal && (code == HttpURLConnection.HTTP_FORBIDDEN || code == HTTP_TOO_MANY_REQUESTS)) throw TileServerRefused(code)
             if (code != HttpURLConnection.HTTP_OK) return null
             // OSM answers 200 with a "blocked" image and an x-blocked header: never cache that.
             if (connection.getHeaderField("x-blocked") != null) return null
@@ -135,6 +149,8 @@ class TileCache(context: Context) {
             tmp.writeBytes(bytes)
             if (!tmp.renameTo(f)) tmp.delete()
             bytes
+        } catch (e: TileServerRefused) {
+            throw e
         } catch (_: Exception) {
             null
         } finally {
@@ -147,3 +163,6 @@ class TileCache(context: Context) {
 
     private fun cacheKey(source: TileSource, key: TileKey) = "${source.id}/${key.z}/${key.x}/${key.y}"
 }
+
+/** The tile server answered 403 (refused) or 429 (rate limited). */
+class TileServerRefused(val code: Int) : Exception("Tile server refused the request (HTTP $code)")

@@ -154,11 +154,16 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                             val keys = OfflinePacks.plan(centerLat, centerLng, radiusKm, minZoom, effectiveMax)
                             job = scope.launch {
                                 progress = 0 to keys.size
-                                var message: String? = null
+                                var message: String
                                 try {
-                                    val stored = app.tiles.downloadPack(source, keys) { done, total -> progress = done to total }
+                                    val result = app.tiles.downloadPack(source, keys) { done, total -> progress = done to total }
+                                    val stored = result.stored
+                                    val refused = result.refusedWithCode?.let { code ->
+                                        if (code == 429) "The tile server is rate-limiting downloads (HTTP 429). Try again later."
+                                        else "The tile server refused bulk downloads (HTTP 403)."
+                                    }
                                     if (stored == 0) {
-                                        message = "Nothing downloaded. Check the connection and try again."
+                                        message = refused ?: "Nothing downloaded. Check the connection and try again."
                                     } else {
                                         app.offlinePacks.add(
                                             OfflinePack(
@@ -174,7 +179,11 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                                                 downloadedAt = System.currentTimeMillis(),
                                             ),
                                         )
-                                        message = if (stored < keys.size) "Saved $stored of ${keys.size} tiles (some failed)." else "Offline area saved."
+                                        message = when {
+                                            refused != null -> "$refused Saved $stored of ${keys.size} tiles."
+                                            stored < keys.size -> "Saved $stored of ${keys.size} tiles (some failed)."
+                                            else -> "Offline area saved."
+                                        }
                                     }
                                 } finally {
                                     // Runs on Cancel too; NonCancellable lets refresh() finish so the
@@ -185,7 +194,8 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                                     }
                                 }
                                 // Shown after the screen is updated (showSnackbar waits until dismissed).
-                                message?.let { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+                                val msg = message
+                                scope.launch { snackbar.showSnackbar(msg) }
                             }
                         },
                     ) { Text("Download area") }
