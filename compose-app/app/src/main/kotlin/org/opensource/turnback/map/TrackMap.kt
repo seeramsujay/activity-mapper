@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -117,7 +118,8 @@ fun TrackMap(
         }
     }
 
-    Box(modifier.onSizeChanged { size = it }) {
+    // Tiles extend past the edges; clip so they never draw over neighbouring content.
+    Box(modifier.clipToBounds().onSizeChanged { size = it }) {
         Canvas(
             Modifier
                 .matchParentSize()
