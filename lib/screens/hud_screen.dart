@@ -80,6 +80,8 @@ class _HudScreenState extends State<HudScreen> {
   Duration _totalElapsed = Duration.zero; // total time
   Timer? _timer;
   StreamSubscription? _telemetrySub;
+  bool _loadingHistory = true;
+  final List<dynamic> _pendingTelemetry = [];
 
   // Detailed metrics
   double _maxSpeed = 0.0;
@@ -597,9 +599,23 @@ class _HudScreenState extends State<HudScreen> {
   }
 
   Future<void> _loadExistingData() async {
+    try {
+      await _loadStoredSession();
+    } catch (e, stack) {
+      debugPrint('HUD history load failed: $e\n$stack');
+    } finally {
+      // Never leave live fixes buffered (e.g. the DB read threw or the screen was closed).
+      if (_loadingHistory) _finishHistoryLoad(0);
+    }
+  }
+
+  Future<void> _loadStoredSession() async {
     final dbHelper = DbService.instance;
     final session = await dbHelper.getSession(widget.sessionId);
-    if (session == null) return;
+    if (session == null) {
+      _finishHistoryLoad(0);
+      return;
+    }
     final storedPoints = await dbHelper.getPoints(widget.sessionId);
     final recoveredElapsed = await SessionControlService.instance.recoverElapsed(session);
     final bool isPausedInDb = session['status'] == 'paused';
@@ -629,6 +645,7 @@ class _HudScreenState extends State<HudScreen> {
     }
 
     if (!mounted) return;
+    final int lastStoredTs = storedPoints.isNotEmpty ? (storedPoints.last['timestamp'] as num).toInt() : 0;
     setState(() {
       _startTime = DateTime.fromMillisecondsSinceEpoch(session['start_time'] as int);
       _turnBackTriggered = session['turn_back_triggered_at'] != null;
@@ -659,6 +676,7 @@ class _HudScreenState extends State<HudScreen> {
         _returnRemainingKm = _returnPath!.remainingKm(last.x, last.y);
       }
     });
+    _finishHistoryLoad(lastStoredTs);
 
     if (_turnBackTriggered) {
       _startFlashingTimer();
@@ -753,6 +771,28 @@ class _HudScreenState extends State<HudScreen> {
 
   void _startTelemetryStream() {
     _telemetrySub = PlatformService.instance.telemetryStream.listen((data) {
+      // Until the stored track is loaded, hold live fixes so the history load can't wipe them.
+      if (_loadingHistory) {
+        _pendingTelemetry.add(data);
+        return;
+      }
+      _onTelemetry(data);
+    });
+  }
+
+  /// Applies buffered live fixes once the stored track is in place, skipping any the history
+  /// load already contained.
+  void _finishHistoryLoad(int lastStoredTimestampMs) {
+    _loadingHistory = false;
+    final pending = List.of(_pendingTelemetry);
+    _pendingTelemetry.clear();
+    for (final data in pending) {
+      final ts = ((data is Map ? (data['timestamp'] ?? data['time']) : null) as num?)?.toInt() ?? 0;
+      if (ts > lastStoredTimestampMs) _onTelemetry(data);
+    }
+  }
+
+  void _onTelemetry(dynamic data) {
       if (!mounted || _isPaused) return;
 
       final double lat = ((data['lat'] ?? 0.0) as num).toDouble();
@@ -865,7 +905,6 @@ class _HudScreenState extends State<HudScreen> {
           }
         }
       });
-    });
   }
 
   @override
