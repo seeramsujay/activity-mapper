@@ -113,6 +113,23 @@ flutter test
 | `test/units_and_cache_test.dart` | Metric / imperial formatting, legacy tile-cache migration, mesh QR rendezvous guard |
 | `test/adaptive_pacing_test.dart`, `test/future_features_test.dart` | Pacing, Kalman / Savitzky-Golay, BLE parsers |
 | `test/track_magic_sheet_test.dart`, `test/strava_relive_test.dart` | Feed card & action sheet widgets, Strava (no credentials ⇒ explicit failure), Relive GPX |
+| `test/distance_filter_test.dart`, `test/return_path_test.dart` | Drift-filtered distance shared by HUD / history / native, return-leg distance to start |
+
+CI (`.github/workflows/flutter-ci.yml`) runs `flutter analyze`, `flutter test` and a debug APK build of both flavors on every push and pull request.
+
+---
+
+## 📍 Platform & Feature Status
+
+| Feature | Android | iOS |
+|---|---|---|
+| Recording, background tracking, turn-back alarm | ✅ Native foreground service | ✅ CoreLocation background mode (alarm via sound, haptic and local notification) |
+| Crash / kill recovery | ✅ START_STICKY restart | ✅ Resumed by the HUD on reopen |
+| Exports (GPX, TCX, KML, GeoJSON, CSV, ZIP) | ✅ Share sheet + Downloads/TurnBack | ✅ Share sheet + Save to Files |
+| Strava | ✅ Save TCX, then upload at strava.com (no direct API upload: it needs a server-held OAuth secret) | ✅ Same |
+| Heart rate / cadence sensors (BLE) | ⚠️ Demo data only; Bluetooth pairing not implemented yet | ⚠️ Same |
+| Music control from the HUD, 30 Hz display cap | ✅ | ❌ No public iOS API |
+| Group mesh (colab) | ✅ `--flavor colab -t lib/main_colab.dart` | ❌ iOS builds use `lib/main.dart` (offline) |
 
 ---
 
@@ -123,9 +140,10 @@ Run `scripts/setup_development.sh` once (installs/locates Flutter and the Androi
 ```bash
 # Strict offline tracker
 flutter build apk --debug --flavor offline -t lib/main_offline.dart
-# Offline tracker + LAN/hotspot group mesh + Strava bridge
+# Offline tracker + LAN/hotspot group mesh + Strava hand-off
 flutter build apk --debug --flavor colab -t lib/main_colab.dart
 ```
+`offline` is the default flavor, so a plain `flutter run` also works.
 Outputs: `build/app/outputs/flutter-apk/app-offline-debug.apk` and `app-colab-debug.apk`.
 
 For a signed release build, create a keystore and `android/key.properties` (both git-ignored):
