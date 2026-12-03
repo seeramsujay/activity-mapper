@@ -40,6 +40,7 @@ import org.opensource.turnback.TurnBackApp
 import org.opensource.turnback.data.Session
 import org.opensource.turnback.data.SessionStatus
 import org.opensource.turnback.data.TrackPoint
+import org.opensource.turnback.data.croppedActiveMs
 import org.opensource.turnback.domain.Geo
 import org.opensource.turnback.domain.TrackEditor
 import org.opensource.turnback.map.TrackMap
@@ -141,7 +142,7 @@ private fun CropTab(app: TurnBackApp, session: Session, points: List<TrackPoint>
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth()) {
                 StatTile("Distance", Format.distance(Geo.trackDistanceMeters(selection), settings.imperialUnits), Modifier.weight(1f))
-                StatTile("Time", Format.duration(selection.last().timestamp - selection.first().timestamp), Modifier.weight(1f))
+                StatTile("Time", Format.duration(croppedActiveMs(session, points.size, selection)), Modifier.weight(1f))
                 StatTile("Points", selection.size.toString(), Modifier.weight(1f))
             }
             RangeSlider(value = range, onValueChange = { range = it }, valueRange = 0f..points.lastIndex.toFloat())

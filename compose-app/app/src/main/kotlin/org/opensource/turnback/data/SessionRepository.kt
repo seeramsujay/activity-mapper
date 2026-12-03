@@ -55,9 +55,7 @@ class SessionRepository(private val db: TrackDatabase) {
     suspend fun saveCrop(source: Session, startIndex: Int, endIndex: Int): Long = io {
         val points = db.getPoints(source.id)
         val cropped = TrackEditor.crop(points, startIndex, endIndex)
-        // An unchanged range keeps the recorded active time; otherwise measure the selection.
-        val active = if (cropped.size == points.size) source.activeElapsedMs ?: Geo.activeDurationMs(cropped) else Geo.activeDurationMs(cropped)
-        db.insertCompletedSession(source, cropped, source.targetDurationSeconds, active)
+        db.insertCompletedSession(source, cropped, source.targetDurationSeconds, croppedActiveMs(source, points.size, cropped))
     }.also { notifyChanged() }
 
     /** Merges two sessions chronologically into a new one. Returns its id. */
@@ -90,3 +88,10 @@ class SessionRepository(private val db: TrackDatabase) {
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 }
+
+/**
+ * Active time of a crop of [source] (which has [totalPoints] points): an unchanged range keeps the
+ * recorded active time; otherwise the selection is measured. The editor shows the same number.
+ */
+fun croppedActiveMs(source: Session, totalPoints: Int, cropped: List<TrackPoint>): Long =
+    if (cropped.size == totalPoints) source.activeElapsedMs ?: Geo.activeDurationMs(cropped) else Geo.activeDurationMs(cropped)
