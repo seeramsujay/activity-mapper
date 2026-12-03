@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -28,6 +29,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -83,6 +85,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
     var usage by remember { mutableStateOf(0L to 0) }
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
+    var confirmClear by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         packs = app.offlinePacks.list()
@@ -212,10 +215,24 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text(String.format(Locale.US, "Tile cache: %d tiles, %.1f MB", usage.second, usage.first / 1_048_576.0))
                 OutlinedButton(
-                    onClick = { scope.launch { app.tiles.clear(); app.offlinePacks.clear(); refresh() } },
+                    onClick = { confirmClear = true },
                     enabled = progress == null,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Delete all cached tiles") }
+                if (confirmClear) {
+                    AlertDialog(
+                        onDismissRequest = { confirmClear = false },
+                        title = { Text("Delete all cached tiles?") },
+                        text = { Text("This removes every cached tile and every saved offline area. Maps will need a connection until areas are downloaded again.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmClear = false
+                                scope.launch { app.tiles.clear(); app.offlinePacks.clear(); refresh() }
+                            }) { Text("Delete") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+                    )
+                }
             }
         }
     }
