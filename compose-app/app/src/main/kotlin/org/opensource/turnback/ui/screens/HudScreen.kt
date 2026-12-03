@@ -174,7 +174,7 @@ fun HudScreen(app: TurnBackApp, onBack: () -> Unit, onFinished: (Long) -> Unit) 
                                 }
                             },
                             enabled = !busy,
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).height(68.dp),
                         ) {
                             Icon(if (live.isRecording) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = null)
                             Text(if (live.isRecording) "  PAUSE" else "  RESUME", fontWeight = FontWeight.Black)
@@ -183,7 +183,7 @@ fun HudScreen(app: TurnBackApp, onBack: () -> Unit, onFinished: (Long) -> Unit) 
                             onClick = { confirmFinish = true },
                             enabled = !busy,
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.weight(1f).height(56.dp),
+                            modifier = Modifier.weight(1f).height(68.dp),
                         ) {
                             Icon(Icons.Default.Stop, contentDescription = null)
                             Text("  FINISH", fontWeight = FontWeight.Black)
