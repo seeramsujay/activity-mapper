@@ -106,7 +106,7 @@ class DbService {
   /// Creates database tables for sessions and coordinate points.
   Future<void> _createDB(Database db, int version) async {
     await db.execute('''
-      CREATE TABLE sessions (
+      CREATE TABLE IF NOT EXISTS sessions (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         activity_type TEXT NOT NULL,
         target_duration INTEGER NOT NULL,
@@ -120,7 +120,7 @@ class DbService {
     ''');
 
     await db.execute('''
-      CREATE TABLE points (
+      CREATE TABLE IF NOT EXISTS points (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id INTEGER NOT NULL,
         timestamp INTEGER NOT NULL,
