@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.opensource.turnback.TurnBackApp
 import org.opensource.turnback.data.Session
@@ -60,6 +61,19 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
     var confirmDelete by remember { mutableStateOf(false) }
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val camera = rememberMapCamera()
+
+    // Export failures (storage full, no app to share with) show a message; the screen stays usable.
+    fun runExport(block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                snackbar.showSnackbar("Export failed: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+    }
 
     LaunchedEffect(sessionId) {
         session = app.sessions.session(sessionId)
@@ -118,7 +132,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
                     TrackFormats.Format.entries.forEach { format ->
                         AssistChip(
                             onClick = {
-                                scope.launch {
+                                runExport {
                                     val file = app.exporter.writeFormat(s, points, format)
                                     app.exporter.share(file, format.mimeType)
                                 }
@@ -128,7 +142,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
                     }
                     AssistChip(
                         onClick = {
-                            scope.launch {
+                            runExport {
                                 val file = app.exporter.writeZip(s, points)
                                 app.exporter.share(file, "application/zip")
                             }
@@ -137,7 +151,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
                     )
                     AssistChip(
                         onClick = {
-                            scope.launch {
+                            runExport {
                                 val file = app.exporter.writeFormat(s, points, TrackFormats.Format.GPX)
                                 val where = app.exporter.saveToDownloads(file, TrackFormats.Format.GPX.mimeType)
                                 snackbar.showSnackbar(where?.let { "Saved to $it" } ?: "Saving needs Android 10+; use Share instead.")
@@ -147,7 +161,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
                     )
                     AssistChip(
                         onClick = {
-                            scope.launch {
+                            runExport {
                                 val file = app.exporter.writeFormat(s, points, TrackFormats.Format.TCX)
                                 val where = app.exporter.saveToDownloads(file, TrackFormats.Format.TCX.mimeType)
                                 snackbar.showSnackbar(where?.let { "Saved to $it (upload at strava.com/upload)" } ?: "Saving needs Android 10+; use Share instead.")

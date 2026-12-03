@@ -29,10 +29,26 @@ class TrackFormatsTest {
     }
 
     @Test fun `tcx has sport, cumulative distance and is well-formed`() {
-        val tcx = TrackFormats.tcx(points, ActivityType.RIDE, at)
+        val tcx = TrackFormats.tcx(points, ActivityType.RIDE, fallbackStart = at)
         parseXml(tcx)
         assertTrue(tcx.contains("""Sport="Biking""""))
         assertTrue(tcx.contains("<DistanceMeters>111.2</DistanceMeters>"))
+    }
+
+    @Test fun `tcx total time is the active time when known`() {
+        val tcx = TrackFormats.tcx(points, ActivityType.RUN, activeElapsedMs = 600_000, fallbackStart = at)
+        assertTrue(tcx.contains("<TotalTimeSeconds>600</TotalTimeSeconds>"))
+    }
+
+    @Test fun `gpx writes one trkseg per recording segment`() {
+        val paused = points + points.map { it.copy(timestamp = it.timestamp + 60_000, segment = 1) }
+        val doc = parseXml(TrackFormats.gpx(paused, "Run", at))
+        assertEquals(2, doc.getElementsByTagNameNS("http://www.topografix.com/GPX/1/1", "trkseg").length)
+    }
+
+    @Test fun `geojson uses Point for one position and null geometry for none`() {
+        assertTrue(TrackFormats.geoJson(points.take(1), "Run", 1, at).contains("\"Point\""))
+        assertTrue(Regex("\"geometry\":\\s*null").containsMatchIn(TrackFormats.geoJson(emptyList(), "Run", 1, at)))
     }
 
     @Test fun `kml has start and finish placemarks`() {

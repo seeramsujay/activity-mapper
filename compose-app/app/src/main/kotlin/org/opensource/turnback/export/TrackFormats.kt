@@ -2,6 +2,7 @@ package org.opensource.turnback.export
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -25,10 +26,18 @@ object TrackFormats {
         CSV("csv", "text/csv", "CSV"),
     }
 
-    fun build(format: Format, points: List<TrackPoint>, name: String, activity: ActivityType, sessionId: Long, exportedAt: Instant = Instant.now()): String =
+    fun build(
+        format: Format,
+        points: List<TrackPoint>,
+        name: String,
+        activity: ActivityType,
+        sessionId: Long,
+        activeElapsedMs: Long? = null,
+        exportedAt: Instant = Instant.now(),
+    ): String =
         when (format) {
             Format.GPX -> gpx(points, name, exportedAt)
-            Format.TCX -> tcx(points, activity, exportedAt)
+            Format.TCX -> tcx(points, activity, activeElapsedMs, exportedAt)
             Format.KML -> kml(points, name)
             Format.GEOJSON -> geoJson(points, name, sessionId, exportedAt)
             Format.CSV -> csv(points)
@@ -48,7 +57,10 @@ object TrackFormats {
 
     private fun fixed(v: Double, digits: Int) = String.format(Locale.US, "%.${digits}f", v)
 
-    /** GPX 1.1 with elevation, UTC time and speed (Garmin TrackPointExtension v2). */
+    /**
+     * GPX 1.1 with elevation, UTC time and speed (Garmin TrackPointExtension v2). Each
+     * recording segment is its own `<trkseg>`, so importers don't draw a line across a pause.
+     */
     fun gpx(points: List<TrackPoint>, activityName: String, exportedAt: Instant = Instant.now()): String {
         val name = xmlEscape(activityName)
         return buildString {
@@ -65,15 +77,18 @@ object TrackFormats {
             appendLine("  </metadata>")
             appendLine("  <trk>")
             appendLine("    <name>$name</name>")
-            appendLine("    <trkseg>")
-            for (p in points) {
+            points.forEachIndexed { i, p ->
+                if (i == 0 || p.segment != points[i - 1].segment) {
+                    if (i > 0) appendLine("    </trkseg>")
+                    appendLine("    <trkseg>")
+                }
                 append("""      <trkpt lat="${coord(p.lat)}" lon="${coord(p.lng)}">""")
                 append("<ele>${fixed(p.altitude, 1)}</ele>")
                 append("<time>${iso(p.timestamp)}</time>")
                 append("<extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>${fixed(p.speed, 2)}</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions>")
                 appendLine("</trkpt>")
             }
-            appendLine("    </trkseg>")
+            if (points.isNotEmpty()) appendLine("    </trkseg>")
             appendLine("  </trk>")
             appendLine("</gpx>")
         }
@@ -88,11 +103,13 @@ object TrackFormats {
 
     /**
      * Garmin Training Center v2 with cumulative distance per trackpoint (Garmin Connect, Strava
-     * and TrainingPeaks need it). Distance uses the app's moving-distance rule.
+     * and TrainingPeaks need it). Distance uses the app's moving-distance rule, and
+     * `TotalTimeSeconds` the recorded active time ([activeElapsedMs], pauses excluded) when known.
      */
-    fun tcx(points: List<TrackPoint>, activity: ActivityType, fallbackStart: Instant = Instant.now()): String {
+    fun tcx(points: List<TrackPoint>, activity: ActivityType, activeElapsedMs: Long? = null, fallbackStart: Instant = Instant.now()): String {
         val startIso = points.firstOrNull()?.let { iso(it.timestamp) } ?: fallbackStart.toString()
-        val totalSeconds = if (points.size >= 2) Math.round((points.last().timestamp - points.first().timestamp) / 1000.0) else 0L
+        val totalSeconds = activeElapsedMs?.let { Math.round(it / 1000.0) }
+            ?: if (points.size >= 2) Math.round((points.last().timestamp - points.first().timestamp) / 1000.0) else 0L
         val maxSpeed = points.maxOfOrNull { it.speed } ?: 0.0
         val cumulative = Geo.cumulativeDistanceMeters(points)
         val total = cumulative.lastOrNull() ?: 0.0
@@ -172,7 +189,11 @@ object TrackFormats {
 
     private val prettyJson = Json { prettyPrint = true }
 
-    /** RFC 7946 FeatureCollection with per-point telemetry in the properties. */
+    /**
+     * RFC 7946 FeatureCollection with per-point telemetry in the properties. Geometry is a
+     * LineString for two or more points, a Point for one, and null for an empty track (a
+     * LineString needs at least two positions).
+     */
     fun geoJson(points: List<TrackPoint>, activityName: String, sessionId: Long, exportedAt: Instant = Instant.now()): String {
         val doc = buildJsonObject {
             put("type", "FeatureCollection")
@@ -198,12 +219,17 @@ object TrackFormats {
                                 }
                             }
                         }
-                        putJsonObject("geometry") {
-                            put("type", "LineString")
-                            put(
-                                "coordinates",
-                                JsonArray(points.map { p -> buildJsonArray { add(JsonPrimitive(p.lng)); add(JsonPrimitive(p.lat)); add(JsonPrimitive(p.altitude)) } }),
-                            )
+                        fun position(p: TrackPoint) = buildJsonArray { add(JsonPrimitive(p.lng)); add(JsonPrimitive(p.lat)); add(JsonPrimitive(p.altitude)) }
+                        when (points.size) {
+                            0 -> put("geometry", JsonNull)
+                            1 -> putJsonObject("geometry") {
+                                put("type", "Point")
+                                put("coordinates", position(points.single()))
+                            }
+                            else -> putJsonObject("geometry") {
+                                put("type", "LineString")
+                                put("coordinates", JsonArray(points.map(::position)))
+                            }
                         }
                     },
                 )
