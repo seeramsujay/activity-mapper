@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -110,7 +112,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
     val tooBig = tileCount > TileCache.MAX_TILES_PER_PACK
 
     ScreenScaffold(title = "Offline maps", onBack = onBack, snackbar = snackbar) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding().verticalScroll(rememberScrollState())) {
             Box(Modifier.fillMaxWidth().height(300.dp)) {
                 TrackMap(tiles = app.tiles, source = source, camera = camera, track = emptyList(), modifier = Modifier.fillMaxSize())
                 Box(
