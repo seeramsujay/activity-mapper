@@ -35,13 +35,4 @@ class GeoTest {
         assertEquals(20.0, elevation.gain, 1e-9)
         assertEquals(5.0, elevation.loss, 1e-9)
     }
-
-    @Test fun `decimation keeps endpoints and corners, drops collinear points`() {
-        val straight = (0..20).map { pt(10.0 + it * 0.0001, 20.0) }
-        val corner = (1..20).map { pt(10.002, 20.0 + it * 0.0001) }
-        val result = Geo.decimate(straight + corner, toleranceMeters = 1.0)
-        assertEquals(3, result.size)
-        assertEquals(straight.first(), result.first())
-        assertEquals(corner.last(), result.last())
-    }
 }

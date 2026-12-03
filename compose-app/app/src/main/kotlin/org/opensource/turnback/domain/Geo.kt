@@ -94,49 +94,6 @@ object Geo {
         }
         return Elevation(gain = gain, loss = loss)
     }
-
-    /**
-     * Ramer-Douglas-Peucker decimation: keeps the points needed to draw the track within
-     * [toleranceMeters] of the original. Used for drawing long tracks cheaply.
-     */
-    fun decimate(points: List<TrackPoint>, toleranceMeters: Double): List<TrackPoint> {
-        if (points.size < 3) return points
-        val keep = BooleanArray(points.size)
-        keep[0] = true
-        keep[points.size - 1] = true
-        val stack = ArrayDeque<Pair<Int, Int>>()
-        stack.addLast(0 to points.size - 1)
-        while (stack.isNotEmpty()) {
-            val (first, last) = stack.removeLast()
-            var maxDist = 0.0
-            var index = -1
-            for (i in first + 1 until last) {
-                val d = perpendicularMeters(points[i], points[first], points[last])
-                if (d > maxDist) {
-                    maxDist = d
-                    index = i
-                }
-            }
-            if (index >= 0 && maxDist > toleranceMeters) {
-                keep[index] = true
-                stack.addLast(first to index)
-                stack.addLast(index to last)
-            }
-        }
-        return points.filterIndexed { i, _ -> keep[i] }
-    }
-
-    /** Distance from [p] to segment [a]-[b] in a local equirectangular frame (metres). */
-    private fun perpendicularMeters(p: TrackPoint, a: TrackPoint, b: TrackPoint): Double {
-        val proj = LocalProjection(a.lat)
-        val (bx, by) = proj.toMeters(a.lat, a.lng, b.lat, b.lng)
-        val (px, py) = proj.toMeters(a.lat, a.lng, p.lat, p.lng)
-        val lenSq = bx * bx + by * by
-        val t = if (lenSq == 0.0) 0.0 else ((px * bx + py * by) / lenSq).coerceIn(0.0, 1.0)
-        val dx = px - t * bx
-        val dy = py - t * by
-        return sqrt(dx * dx + dy * dy)
-    }
 }
 
 /** Elevation gained and lost over a track, both positive metres. */
