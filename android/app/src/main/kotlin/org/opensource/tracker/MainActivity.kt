@@ -185,6 +185,10 @@ class MainActivity : FlutterActivity() {
 
                     if (hasLocationPermissions()) {
                         startAction()
+                        // Installs that granted foreground location before this request existed
+                        // never reach onRequestPermissionsResult; ask them here (once). Tracking
+                        // has already started and does not depend on the answer.
+                        maybeRequestBackgroundLocation()
                     } else {
                         pendingStartTrackingCall = startAction
                         pendingResult = result
