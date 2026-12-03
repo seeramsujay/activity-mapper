@@ -1,6 +1,14 @@
 pluginManagement {
     repositories {
-        google()
+        google {
+            // Only Google's groups are looked up in Google's repository, so it can't supply an
+            // artifact for anyone else's group (dependency substitution).
+            content {
+                includeGroupByRegex("androidx\\..*")
+                includeGroupByRegex("com\\.android(\\..*)?")
+                includeGroupByRegex("com\\.google\\..*")
+            }
+        }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -15,7 +23,13 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("androidx\\..*")
+                includeGroupByRegex("com\\.android(\\..*)?")
+                includeGroupByRegex("com\\.google\\..*")
+            }
+        }
         mavenCentral()
     }
 }
