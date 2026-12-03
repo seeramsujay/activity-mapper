@@ -52,32 +52,35 @@ class SessionRepository(private val db: TrackDatabase) {
 
     /** Saves the selected range as a new session. Returns its id. */
     suspend fun saveCrop(source: Session, startIndex: Int, endIndex: Int): Long = io {
-        val cropped = TrackEditor.crop(db.getPoints(source.id), startIndex, endIndex)
-        db.insertCompletedSession(source, cropped, source.targetDurationSeconds)
+        val points = db.getPoints(source.id)
+        val cropped = TrackEditor.crop(points, startIndex, endIndex)
+        // An unchanged range keeps the recorded active time; otherwise measure the selection.
+        val active = if (cropped.size == points.size) source.activeElapsedMs ?: Geo.activeDurationMs(cropped) else Geo.activeDurationMs(cropped)
+        db.insertCompletedSession(source, cropped, source.targetDurationSeconds, active)
     }.also { notifyChanged() }
 
     /** Merges two sessions chronologically into a new one. Returns its id. */
     suspend fun saveMerge(first: Session, second: Session): Long = io {
-        val merged = TrackEditor.merge(db.getPoints(first.id), db.getPoints(second.id))
-        db.insertCompletedSession(first, merged, first.targetDurationSeconds + second.targetDurationSeconds)
+        val a = db.getPoints(first.id)
+        val b = db.getPoints(second.id)
+        val active = (first.activeElapsedMs ?: Geo.activeDurationMs(a)) + (second.activeElapsedMs ?: Geo.activeDurationMs(b))
+        db.insertCompletedSession(first, TrackEditor.merge(a, b), first.targetDurationSeconds + second.targetDurationSeconds, active)
     }.also { notifyChanged() }
 
     /** Splits into [parts] equal-distance sessions. Returns the new ids. */
     suspend fun saveDistanceSplit(source: Session, parts: Int): List<Long> = io {
-        TrackEditor.splitByDistance(db.getPoints(source.id), parts).map { segment ->
-            db.insertCompletedSession(source, segment, durationSeconds(segment))
+        TrackEditor.splitByDistance(db.getPoints(source.id), parts).map { part ->
+            val active = Geo.activeDurationMs(part)
+            db.insertCompletedSession(source, part, (active / 1000).toInt(), active)
         }
     }.also { notifyChanged() }
 
     /** Splits into [chunkMinutes]-minute sessions. Returns the new ids. */
     suspend fun saveTimeSplit(source: Session, chunkMinutes: Int): List<Long> = io {
-        TrackEditor.splitByTime(db.getPoints(source.id), chunkMinutes * 60_000L).map { segment ->
-            db.insertCompletedSession(source, segment, chunkMinutes * 60)
+        TrackEditor.splitByTime(db.getPoints(source.id), chunkMinutes * 60_000L).map { part ->
+            db.insertCompletedSession(source, part, chunkMinutes * 60, Geo.activeDurationMs(part))
         }
     }.also { notifyChanged() }
-
-    private fun durationSeconds(points: List<TrackPoint>): Int =
-        if (points.size < 2) 0 else ((points.last().timestamp - points.first().timestamp) / 1000).toInt()
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 }

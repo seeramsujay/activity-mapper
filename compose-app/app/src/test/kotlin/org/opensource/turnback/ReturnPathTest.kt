@@ -35,6 +35,14 @@ class ReturnPathTest {
         assertEquals(1112.0, ReturnPath.fromTrack(track, 10).outboundMeters, 2.0)
     }
 
+    @Test fun `the antimeridian is a short step, not a world away`() {
+        val path = ReturnPath.fromTrack(listOf(0.0 to 179.995, 0.0 to -179.995), 1)
+        assertEquals(1113.0, path.outboundMeters, 2.0)
+        // 180 and -180 are the same place: same remaining distance either way.
+        assertEquals(path.remainingMeters(0.0, 180.0), path.remainingMeters(0.0, -180.0), 0.5)
+        assertEquals(556.0, path.remainingMeters(0.0, 180.0), 2.0)
+    }
+
     @Test fun `empty track is zero`() {
         assertEquals(0.0, ReturnPath.fromTrack(emptyList(), 0).remainingMeters(1.0, 1.0), 0.0)
     }

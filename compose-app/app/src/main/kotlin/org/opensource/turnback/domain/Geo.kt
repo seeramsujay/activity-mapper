@@ -29,32 +29,52 @@ object Geo {
         speedMps > RESTING_SPEED_MPS && stepMeters > MIN_STEP_M
 
     /**
-     * Moving length of a track in metres. Each step is judged with the speed of the point it
-     * ends on, exactly as the tracking service accumulates it live, so a total rebuilt from
+     * Distance (metres) the step from [a] to [b] adds: zero across a segment boundary, for drift
+     * or for jitter. The tracking service applies the same rule live, so a total rebuilt from
      * stored points always equals the live total.
      */
+    fun stepMeters(a: TrackPoint, b: TrackPoint): Double {
+        if (a.segment != b.segment) return 0.0
+        val step = distanceMeters(a.lat, a.lng, b.lat, b.lng)
+        return if (countsTowardDistance(b.speed, step)) step else 0.0
+    }
+
+    /** Moving length of a track in metres (sum of [stepMeters]). */
     fun trackDistanceMeters(points: List<TrackPoint>): Double {
         var total = 0.0
-        for (i in 1 until points.size) {
-            val a = points[i - 1]
-            val b = points[i]
-            val step = distanceMeters(a.lat, a.lng, b.lat, b.lng)
-            if (countsTowardDistance(b.speed, step)) total += step
-        }
+        for (i in 1 until points.size) total += stepMeters(points[i - 1], points[i])
         return total
     }
 
     /** Cumulative moving distance (metres) at each point index; same rule as [trackDistanceMeters]. */
     fun cumulativeDistanceMeters(points: List<TrackPoint>): DoubleArray {
         val out = DoubleArray(points.size)
-        for (i in 1 until points.size) {
-            val a = points[i - 1]
-            val b = points[i]
-            val step = distanceMeters(a.lat, a.lng, b.lat, b.lng)
-            out[i] = out[i - 1] + if (countsTowardDistance(b.speed, step)) step else 0.0
-        }
+        for (i in 1 until points.size) out[i] = out[i - 1] + stepMeters(points[i - 1], points[i])
         return out
     }
+
+    /**
+     * Active (moving or resting, not paused) duration of a track: the sum of time steps within
+     * a segment. Gaps between segments (pauses, merged recordings) are excluded.
+     */
+    fun activeDurationMs(points: List<TrackPoint>): Long {
+        var total = 0L
+        for (i in 1 until points.size) {
+            if (points[i].segment == points[i - 1].segment) total += (points[i].timestamp - points[i - 1].timestamp).coerceAtLeast(0)
+        }
+        return total
+    }
+
+    /** Shortest signed longitude difference [to] - [from] in degrees, in [-180, 180). */
+    fun deltaLng(from: Double, to: Double): Double {
+        var d = (to - from) % 360.0
+        if (d >= 180.0) d -= 360.0
+        if (d < -180.0) d += 360.0
+        return d
+    }
+
+    /** Longitude normalized into [-180, 180). */
+    fun normalizeLng(lng: Double): Double = deltaLng(0.0, lng)
 
     /**
      * Elevation gain and loss in metres, ignoring changes smaller than [thresholdMeters] so GPS
@@ -127,7 +147,10 @@ class LocalProjection(referenceLat: Double) {
     private val metersPerDegLat = 111_320.0
     private val metersPerDegLng = 111_320.0 * cos(referenceLat * Math.PI / 180.0)
 
-    /** Offset (east, north) in metres of ([lat], [lng]) from the origin ([originLat], [originLng]). */
+    /**
+     * Offset (east, north) in metres of ([lat], [lng]) from the origin ([originLat], [originLng]).
+     * The longitude offset takes the short way across the antimeridian.
+     */
     fun toMeters(originLat: Double, originLng: Double, lat: Double, lng: Double): Pair<Double, Double> =
-        (lng - originLng) * metersPerDegLng to (lat - originLat) * metersPerDegLat
+        Geo.deltaLng(originLng, lng) * metersPerDegLng to (lat - originLat) * metersPerDegLat
 }

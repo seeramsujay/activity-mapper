@@ -8,8 +8,9 @@ import android.database.sqlite.SQLiteOpenHelper
 import androidx.core.database.sqlite.transaction
 
 /**
- * The app's single SQLite database. Same `sessions` / `points` schema as the Flutter app, so
- * a later import of an old `turnback.db` is a straight copy.
+ * The app's single SQLite database. Same `sessions` / `points` schema as the Flutter app plus
+ * `points.segment` (version 2), so a later import of an old `turnback.db` is a straight copy
+ * (old points land in segment 0).
  *
  * One process, one helper instance (see [TurnBackApp]): the UI and the tracking service share
  * it, so there is no second writer to coordinate with.
@@ -18,7 +19,9 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
 
     companion object {
         const val NAME = "turnback.db"
-        const val VERSION = 1
+        const val VERSION = 2
+
+        private const val POINT_COLUMNS = "timestamp, lat, lng, altitude, accuracy, speed, segment"
     }
 
     init {
@@ -56,6 +59,7 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                 altitude REAL NOT NULL,
                 accuracy REAL NOT NULL,
                 speed REAL NOT NULL,
+                segment INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (session_id) REFERENCES sessions (id) ON DELETE CASCADE
             )
             """.trimIndent(),
@@ -64,7 +68,10 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Version 1 is the first schema of this app; future migrations go here.
+        if (oldVersion < 2) {
+            // Recording segments (pauses and merged recordings no longer count as distance).
+            db.execSQL("ALTER TABLE points ADD COLUMN segment INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     // ---------------------------------------------------------------------------------------
@@ -167,32 +174,37 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
             put("altitude", p.altitude)
             put("accuracy", p.accuracy)
             put("speed", p.speed)
+            put("segment", p.segment)
         }
         db.insertOrThrow("points", null, values)
     }
 
+    /** Highest segment number recorded for a session, or -1 if it has no points. */
+    fun maxSegment(sessionId: Long): Int =
+        readableDatabase.rawQuery("SELECT MAX(segment) FROM points WHERE session_id = ?", arrayOf(sessionId.toString())).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else -1
+        }
+
+    private fun Cursor.toPoint() =
+        TrackPoint(getLong(0), getDouble(1), getDouble(2), getDouble(3), getDouble(4), getDouble(5), getInt(6))
+
     fun getPoints(sessionId: Long): List<TrackPoint> =
         readableDatabase.rawQuery(
-            "SELECT timestamp, lat, lng, altitude, accuracy, speed FROM points WHERE session_id = ? ORDER BY timestamp ASC",
+            "SELECT $POINT_COLUMNS FROM points WHERE session_id = ? ORDER BY timestamp ASC",
             arrayOf(sessionId.toString()),
-        ).use { c ->
-            buildList {
-                while (c.moveToNext()) {
-                    add(TrackPoint(c.getLong(0), c.getDouble(1), c.getDouble(2), c.getDouble(3), c.getDouble(4), c.getDouble(5)))
-                }
-            }
-        }
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toPoint()) } }
 
     fun getLastPoint(sessionId: Long): TrackPoint? =
         readableDatabase.rawQuery(
-            "SELECT timestamp, lat, lng, altitude, accuracy, speed FROM points WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1",
+            "SELECT $POINT_COLUMNS FROM points WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1",
             arrayOf(sessionId.toString()),
-        ).use { c ->
-            if (c.moveToFirst()) TrackPoint(c.getLong(0), c.getDouble(1), c.getDouble(2), c.getDouble(3), c.getDouble(4), c.getDouble(5)) else null
-        }
+        ).use { c -> if (c.moveToFirst()) c.toPoint() else null }
 
-    /** Writes a new completed session and its points in one transaction (crop, merge, split). */
-    fun insertCompletedSession(template: Session, points: List<TrackPoint>, targetDurationSeconds: Int): Long {
+    /**
+     * Writes a new completed session and its points in one transaction (crop, merge, split).
+     * [activeElapsedMs] is the edited track's active time (pauses excluded), not its time span.
+     */
+    fun insertCompletedSession(template: Session, points: List<TrackPoint>, targetDurationSeconds: Int, activeElapsedMs: Long): Long {
         return writableDatabase.transaction {
             val start = points.firstOrNull()?.timestamp ?: template.startTime
             val end = points.lastOrNull()?.timestamp ?: (template.endTime ?: template.startTime)
@@ -203,7 +215,7 @@ class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VE
                 startTime = start,
                 endTime = end,
                 status = SessionStatus.COMPLETED,
-                activeElapsedMs = (end - start).coerceAtLeast(0),
+                activeElapsedMs = activeElapsedMs,
                 db = this,
             )
             points.forEach { insertPoint(id, it, this) }

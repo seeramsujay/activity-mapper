@@ -44,7 +44,13 @@ data class Session(
     val activeElapsedMs: Long?,
 )
 
-/** One stored GPS fix (Kalman-filtered coordinates, mean-sea-level altitude). */
+/**
+ * One stored GPS fix (Kalman-filtered coordinates, mean-sea-level altitude).
+ *
+ * [segment] numbers each continuous recording stretch: every start or resume begins a new one,
+ * and merged sessions keep their sources' segments apart. Distance is never counted across a
+ * segment boundary, so a pause or the gap between two merged recordings adds nothing.
+ */
 data class TrackPoint(
     val timestamp: Long,
     val lat: Double,
@@ -52,6 +58,7 @@ data class TrackPoint(
     val altitude: Double,
     val accuracy: Double,
     val speed: Double,
+    val segment: Int = 0,
 )
 
 /** Session row plus derived totals, as listed on the history screen. */

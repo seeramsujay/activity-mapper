@@ -16,9 +16,15 @@ object TrackEditor {
         return points.subList(from, to + 1).toList()
     }
 
-    /** Chronological merge of two tracks (stable for equal timestamps). */
-    fun merge(first: List<TrackPoint>, second: List<TrackPoint>): List<TrackPoint> =
-        (first + second).sortedBy { it.timestamp }
+    /**
+     * Chronological merge of two tracks (stable for equal timestamps). The second track's
+     * segments are renumbered after the first's, so the step between the two recordings never
+     * counts as distance or active time.
+     */
+    fun merge(first: List<TrackPoint>, second: List<TrackPoint>): List<TrackPoint> {
+        val offset = (first.maxOfOrNull { it.segment } ?: -1) + 1 - (second.minOfOrNull { it.segment } ?: 0)
+        return (first + second.map { it.copy(segment = it.segment + offset) }).sortedBy { it.timestamp }
+    }
 
     /**
      * Splits a track into [parts] segments of equal moving distance. Consecutive segments share
@@ -46,15 +52,23 @@ object TrackEditor {
         return segments.filter { it.size >= 2 }
     }
 
-    /** Splits a track into consecutive windows of [chunkMs] measured from the first point. */
+    /**
+     * Splits a track into consecutive windows of [chunkMs] measured from the first point.
+     * Like [splitByDistance], consecutive parts share their boundary point, so the step between
+     * windows is kept; a lone final point already ending the previous part is not its own part.
+     */
     fun splitByTime(points: List<TrackPoint>, chunkMs: Long): List<List<TrackPoint>> {
         require(chunkMs > 0) { "chunkMs must be positive" }
-        if (points.isEmpty()) return emptyList()
+        if (points.size < 2) return if (points.isEmpty()) emptyList() else listOf(points)
         val origin = points.first().timestamp
-        return points
-            .groupBy { (it.timestamp - origin) / chunkMs }
-            .toSortedMap()
-            .values
-            .filter { it.isNotEmpty() }
+        val windowStarts = points.indices.filter { i ->
+            i == 0 || (points[i].timestamp - origin) / chunkMs != (points[i - 1].timestamp - origin) / chunkMs
+        }
+        val parts = windowStarts.mapIndexed { k, start ->
+            val nextStart = windowStarts.getOrNull(k + 1)
+            // Include the next window's first point so the connecting step stays in this part.
+            points.subList(start, if (nextStart == null) points.size else nextStart + 1).toList()
+        }
+        return parts.filter { it.size >= 2 }
     }
 }
