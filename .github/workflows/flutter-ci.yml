@@ -52,7 +52,11 @@ jobs:
 
       - run: flutter pub get
 
-      # ubuntu-latest ships JDK 17 as the default, matching compileOptions in android/app/build.gradle.
+      # The runner's default JDK is newer than Gradle 8.14 supports ("Unsupported class file major
+      # version 69"). Use the preinstalled JDK 17, matching compileOptions in android/app/build.gradle.
+      - name: Use JDK 17 for Gradle
+        run: flutter config --jdk-dir "$JAVA_HOME_17_X64"
+
       - name: Build debug APK
         env:
           FLAVOR: ${{ matrix.flavor }}
