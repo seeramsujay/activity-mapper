@@ -1,0 +1,59 @@
+name: Flutter CI
+
+# Static analysis, unit tests and an Android debug build of both flavors on every push and PR,
+# so regressions in the Dart <-> native contract are caught before a release is cut.
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Unit tests
+        run: flutter test
+
+  android-build:
+    runs-on: ubuntu-latest
+    needs: analyze-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [offline, colab]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: 3.47.7
+          cache: true
+
+      - run: flutter pub get
+
+      # ubuntu-latest ships JDK 17 as the default, matching compileOptions in android/app/build.gradle.
+      - name: Build debug APK
+        env:
+          FLAVOR: ${{ matrix.flavor }}
+        run: flutter build apk --debug --flavor "$FLAVOR" -t "lib/main_${FLAVOR}.dart"
