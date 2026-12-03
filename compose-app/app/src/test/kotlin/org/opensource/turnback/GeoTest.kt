@@ -31,9 +31,9 @@ class GeoTest {
     }
 
     @Test fun `elevation gain ignores noise below the threshold`() {
-        val (gain, loss) = Geo.elevationGainLoss(listOf(100.0, 101.0, 99.5, 100.5, 110.0, 120.0, 115.0))
-        assertEquals(20.0, gain, 1e-9)
-        assertEquals(5.0, loss, 1e-9)
+        val elevation = Geo.elevationGainLoss(listOf(100.0, 101.0, 99.5, 100.5, 110.0, 120.0, 115.0))
+        assertEquals(20.0, elevation.gain, 1e-9)
+        assertEquals(5.0, elevation.loss, 1e-9)
     }
 
     @Test fun `decimation keeps endpoints and corners, drops collinear points`() {

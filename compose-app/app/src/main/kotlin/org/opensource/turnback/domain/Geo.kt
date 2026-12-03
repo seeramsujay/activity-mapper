@@ -80,8 +80,8 @@ object Geo {
      * Elevation gain and loss in metres, ignoring changes smaller than [thresholdMeters] so GPS
      * altitude noise doesn't accumulate (hysteresis on a running reference altitude).
      */
-    fun elevationGainLoss(altitudes: List<Double>, thresholdMeters: Double = 3.0): Pair<Double, Double> {
-        if (altitudes.isEmpty()) return 0.0 to 0.0
+    fun elevationGainLoss(altitudes: List<Double>, thresholdMeters: Double = 3.0): Elevation {
+        if (altitudes.isEmpty()) return Elevation(0.0, 0.0)
         var reference = altitudes.first()
         var gain = 0.0
         var loss = 0.0
@@ -92,7 +92,7 @@ object Geo {
                 reference = alt
             }
         }
-        return gain to loss
+        return Elevation(gain = gain, loss = loss)
     }
 
     /**
@@ -138,6 +138,9 @@ object Geo {
         return sqrt(dx * dx + dy * dy)
     }
 }
+
+/** Elevation gained and lost over a track, both positive metres. */
+data class Elevation(val gain: Double, val loss: Double)
 
 /**
  * Equirectangular projection around a reference latitude: accurate to well under a percent for

@@ -99,7 +99,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
     ) { padding ->
         if (s == null) return@ScreenScaffold
         val distance = remember(points) { Geo.trackDistanceMeters(points) }
-        val (gain, loss) = remember(points) { Geo.elevationGainLoss(points.map { it.altitude }) }
+        val elevation = remember(points) { Geo.elevationGainLoss(points.map { it.altitude }) }
         val duration = s.activeElapsedMs ?: ((points.lastOrNull()?.timestamp ?: 0L) - (points.firstOrNull()?.timestamp ?: 0L))
         val maxSpeed = points.maxOfOrNull { it.speed } ?: 0.0
 
@@ -122,8 +122,8 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
                     StatTile("Max speed", Format.speed(maxSpeed, settings.imperialUnits), Modifier.weight(1f))
                 }
                 Row(Modifier.fillMaxWidth()) {
-                    StatTile("Climb", Format.elevation(gain, settings.imperialUnits), Modifier.weight(1f))
-                    StatTile("Descent", Format.elevation(loss, settings.imperialUnits), Modifier.weight(1f))
+                    StatTile("Climb", Format.elevation(elevation.gain, settings.imperialUnits), Modifier.weight(1f))
+                    StatTile("Descent", Format.elevation(elevation.loss, settings.imperialUnits), Modifier.weight(1f))
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Text("Export", fontWeight = FontWeight.Bold)
