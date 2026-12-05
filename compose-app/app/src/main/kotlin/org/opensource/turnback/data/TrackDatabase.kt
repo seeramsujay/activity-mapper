@@ -13,9 +13,9 @@ import androidx.core.database.sqlite.transaction
  * (old points land in segment 0).
  *
  * One process, one helper instance (see [TurnBackApp]): the UI and the tracking service share
- * it, so there is no second writer to coordinate with.
+ * it, so there is no second writer to coordinate with. [name] is only overridden by tests.
  */
-class TrackDatabase(context: Context) : SQLiteOpenHelper(context, NAME, null, VERSION) {
+class TrackDatabase(context: Context, name: String = NAME) : SQLiteOpenHelper(context, name, null, VERSION) {
 
     companion object {
         const val NAME = "turnback.db"
