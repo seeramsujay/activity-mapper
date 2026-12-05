@@ -1,0 +1,29 @@
+name: Compose app CI
+
+# Unit tests, lint and a debug build of the Jetpack Compose app (compose-app/).
+on:
+  push:
+    branches: [master, main]
+    paths: ["compose-app/**", ".github/workflows/compose-ci.yml"]
+  pull_request:
+    paths: ["compose-app/**", ".github/workflows/compose-ci.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compose-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: compose-app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Gradle runs on the preinstalled JDK 17; the build's toolchain also compiles with 17.
+      - name: Test, lint, build
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain testDebugUnitTest lintDebug assembleDebug
