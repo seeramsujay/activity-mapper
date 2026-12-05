@@ -40,7 +40,7 @@
         <service
             android:name=".tracking.TrackingService"
             android:exported="false"
-            android:foregroundServiceType="location" />
+            android:foregroundServiceType="location|shortService" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

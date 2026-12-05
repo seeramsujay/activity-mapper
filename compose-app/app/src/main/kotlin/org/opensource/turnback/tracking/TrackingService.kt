@@ -16,6 +16,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -62,6 +63,7 @@ class TrackingService : Service() {
         private const val EXTRA_SESSION_ID = "session_id"
         private const val EXTRA_ELAPSED_BASE_MS = "elapsed_base_ms"
         private const val EXTRA_CONFIG = "config"
+        private const val TAG = "TrackingService"
         private const val NOTIFICATION_ID = 486
         private const val PREFS = "tracking_service_state"
 
@@ -146,6 +148,7 @@ class TrackingService : Service() {
         // or the app crashes. Go foreground first; validate afterwards.
         if (!startInForeground()) {
             clearState()
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -341,19 +344,29 @@ class TrackingService : Service() {
     // Foreground notification, wake lock, persisted state
     // -----------------------------------------------------------------------------------------
 
+    /**
+     * Goes foreground as a location service. Returns false when recording isn't possible: location
+     * permission missing (revoked after SessionController checked it, or before a sticky restart)
+     * or the location type refused. Even then the service goes foreground, because
+     * startForegroundService() obliges a startForeground() call before stopping or Android crashes
+     * the app. It uses the short-service type for that, which needs no location permission;
+     * Android 14+ refuses a foreground service with no type.
+     */
     private fun startInForeground(): Boolean {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            // Still satisfy the startForegroundService() contract (as a plain foreground
-            // notification) so stopping below cannot crash; SessionController checks the
-            // permission before starting, so this is only reached if it was revoked meanwhile.
-            runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), 0) }
-            return false
+        // ServiceCompat passes the location type on API 29+ and omits it on older versions.
+        if (granted) {
+            val asLocation = runCatching {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+            }
+            if (asLocation.isSuccess) return true
+            Log.w(TAG, "Location foreground service refused", asLocation.exceptionOrNull())
         }
-        return runCatching {
-            // ServiceCompat passes the location type on API 29+ and omits it on older versions.
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
-        }.isSuccess
+        val fallbackType = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE else 0
+        runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fallbackType) }
+            .onSuccess { Log.i(TAG, "Can't record (location permission granted: $granted); stopping as a short foreground service") }
+            .onFailure { Log.e(TAG, "Could not go foreground before stopping", it) }
+        return false
     }
 
     private fun buildNotification(): Notification {
