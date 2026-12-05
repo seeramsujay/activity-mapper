@@ -59,6 +59,7 @@ import org.opensource.turnback.map.rememberMapCamera
 import org.opensource.turnback.settings.Settings
 import org.opensource.turnback.tracking.LiveTracking
 import org.opensource.turnback.ui.ScreenScaffold
+import java.io.IOException
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,6 +89,8 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
     var progress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var job by remember { mutableStateOf<Job?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    // True while "Delete all cached tiles" runs: a download started then could lose its tiles.
+    var clearing by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         packs = app.offlinePacks.list()
@@ -155,7 +158,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                     OutlinedButton(onClick = { job?.cancel() }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
                 } else {
                     Button(
-                        enabled = !tooBig && tileCount > 0 && source.allowsBulkDownload,
+                        enabled = !tooBig && tileCount > 0 && source.allowsBulkDownload && !clearing,
                         modifier = Modifier.fillMaxWidth().height(52.dp),
                         onClick = {
                             val centerLat = camera.centerLat
@@ -194,6 +197,10 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                                             else -> "Offline area saved."
                                         }
                                     }
+                                } catch (e: IOException) {
+                                    // Tiles are on disk; only the area list couldn't be written. A retry
+                                    // skips the stored tiles. (CancellationException is not caught.)
+                                    message = "Downloaded the tiles but couldn't save the area: ${e.message ?: "storage error"}. Try again."
                                 } finally {
                                     // Runs on Cancel too; NonCancellable lets refresh() finish so the
                                     // tiles fetched so far show up in the usage line right away.
@@ -235,7 +242,7 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                 Text(String.format(Locale.US, "Tile cache: %d tiles, %.1f MB", usage.second, usage.first / 1_048_576.0))
                 OutlinedButton(
                     onClick = { confirmClear = true },
-                    enabled = progress == null,
+                    enabled = progress == null && !clearing,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Delete all cached tiles") }
                 if (confirmClear) {
@@ -246,7 +253,16 @@ fun OfflineMapsScreen(app: TurnBackApp, onBack: () -> Unit) {
                         confirmButton = {
                             TextButton(onClick = {
                                 confirmClear = false
-                                scope.launch { app.tiles.clear(); app.offlinePacks.clear(); refresh() }
+                                clearing = true
+                                scope.launch {
+                                    try {
+                                        app.tiles.clear()
+                                        app.offlinePacks.clear()
+                                    } finally {
+                                        withContext(NonCancellable) { refresh() }
+                                        clearing = false
+                                    }
+                                }
                             }) { Text("Delete") }
                         },
                         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },

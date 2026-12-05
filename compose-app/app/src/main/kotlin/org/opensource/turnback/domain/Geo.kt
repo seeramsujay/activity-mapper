@@ -94,6 +94,25 @@ object Geo {
         }
         return Elevation(gain = gain, loss = loss)
     }
+
+    /**
+     * Elevation gain and loss of a track, measured within each recording segment and summed: the
+     * altitude jump between two segments (a pause, or two merged recordings) is not a climb.
+     */
+    fun trackElevation(points: List<TrackPoint>, thresholdMeters: Double = 3.0): Elevation {
+        var gain = 0.0
+        var loss = 0.0
+        var start = 0
+        for (i in 1..points.size) {
+            if (i == points.size || points[i].segment != points[i - 1].segment) {
+                val e = elevationGainLoss(points.subList(start, i).map { it.altitude }, thresholdMeters)
+                gain += e.gain
+                loss += e.loss
+                start = i
+            }
+        }
+        return Elevation(gain = gain, loss = loss)
+    }
 }
 
 /** Elevation gained and lost over a track, both positive metres. */

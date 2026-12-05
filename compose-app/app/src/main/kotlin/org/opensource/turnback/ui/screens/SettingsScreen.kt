@@ -94,8 +94,10 @@ fun SettingsScreen(app: TurnBackApp, onBack: () -> Unit) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
+                            // Capture now: the update runs later, after the field may have changed.
+                            val url = customUrl.trim()
                             editingCustom = false
-                            update { it.copy(customTileUrl = customUrl.trim(), tileSourceId = TileSource.CUSTOM_ID) }
+                            update { it.copy(customTileUrl = url, tileSourceId = TileSource.CUSTOM_ID) }
                         },
                         enabled = TileSource.isValidTemplate(customUrl.trim()),
                     ) { Text("Save URL") }

@@ -1,6 +1,9 @@
 package org.opensource.turnback
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.opensource.turnback.data.TrackPoint
 import org.opensource.turnback.domain.Geo
@@ -15,14 +18,30 @@ class TrackEditorTest {
         assertEquals(track, TrackEditor.crop(track, -5, 999))
     }
 
-    @Test fun `merge orders points by time`() {
-        val a = track.filterIndexed { i, _ -> i % 2 == 0 }
-        val b = track.filterIndexed { i, _ -> i % 2 == 1 }
-        val merged = TrackEditor.merge(b, a)
+    @Test fun `merge orders points by time whichever comes first`() {
+        val a = track.take(30)
+        val b = track.drop(30)
+        val merged = TrackEditor.merge(b, a) // later recording first
         assertEquals(track.map { it.timestamp }, merged.map { it.timestamp })
         // The second argument's points are renumbered into their own segment.
         assertEquals(setOf(0, 1), merged.map { it.segment }.toSet())
         assertEquals(a.map { it.timestamp }, merged.filter { it.segment == 1 }.map { it.timestamp })
+        // Each source keeps its own distance and active time; only the join between them is dropped.
+        assertEquals(Geo.trackDistanceMeters(a) + Geo.trackDistanceMeters(b), Geo.trackDistanceMeters(merged), 1e-6)
+        assertEquals(Geo.activeDurationMs(a) + Geo.activeDurationMs(b), Geo.activeDurationMs(merged))
+    }
+
+    @Test fun `overlapping recordings are refused instead of interleaved`() {
+        // Interleaving these would alternate segments on every step: zero distance, zero time.
+        val evens = track.filterIndexed { i, _ -> i % 2 == 0 }
+        val odds = track.filterIndexed { i, _ -> i % 2 == 1 }
+        assertTrue(TrackEditor.overlap(evens, odds))
+        assertThrows(IllegalArgumentException::class.java) { TrackEditor.merge(evens, odds) }
+        // A recording and a crop of it overlap too.
+        assertThrows(IllegalArgumentException::class.java) { TrackEditor.merge(track, TrackEditor.crop(track, 10, 20)) }
+        // Touching end to start is fine.
+        assertFalse(TrackEditor.overlap(track.take(31), track.drop(30)))
+        assertFalse(TrackEditor.overlap(track, emptyList()))
     }
 
     @Test fun `distance split gives equal-length parts that share boundaries`() {

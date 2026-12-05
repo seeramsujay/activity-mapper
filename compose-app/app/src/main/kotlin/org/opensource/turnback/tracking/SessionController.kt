@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +35,13 @@ class SessionController(
 ) {
     private val lock = Mutex()
 
+    /**
+     * Runs one lifecycle step under [lock] to completion. The HUD calls these from a scope that is
+     * cancelled when it leaves; cancelling half-way could mark a session paused or completed in
+     * the database while its service keeps recording, so the step itself ignores cancellation.
+     */
+    private suspend fun <T> transition(block: suspend () -> T): T = lock.withLock { withContext(NonCancellable) { block() } }
+
     /** Recording needs precise location: approximate fixes (km-scale) fail the accuracy gate. */
     fun hasPreciseLocation(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -42,8 +50,8 @@ class SessionController(
      * Creates a session and starts recording. Returns the session id, or null when precise
      * location is not granted (nothing is created then).
      */
-    suspend fun start(activity: ActivityType, targetDurationSeconds: Int, safetyBufferPct: Double): Long? = lock.withLock {
-        if (!hasPreciseLocation()) return@withLock null
+    suspend fun start(activity: ActivityType, targetDurationSeconds: Int, safetyBufferPct: Double): Long? = transition {
+        if (!hasPreciseLocation()) return@transition null
         val id = repository.createSession(activity, targetDurationSeconds, safetyBufferPct)
         // Publish the new session right away; the service fills in fixes once it is running.
         LiveTracking.set(
@@ -61,10 +69,10 @@ class SessionController(
         id
     }
 
-    suspend fun pause() = lock.withLock {
+    suspend fun pause() = transition {
         val state = LiveTracking.state.value
-        val id = state.sessionId ?: return@withLock
-        if (!state.isRecording) return@withLock
+        val id = state.sessionId ?: return@transition
+        if (!state.isRecording) return@transition
         val elapsed = state.elapsedMs()
         // Status first, so a service still starting sees the session is no longer active.
         withContext(Dispatchers.IO) {
@@ -77,12 +85,12 @@ class SessionController(
     }
 
     /** Resumes recording. Returns false when precise location is no longer granted. */
-    suspend fun resume(): Boolean = lock.withLock {
+    suspend fun resume(): Boolean = transition {
         val state = LiveTracking.state.value
-        val id = state.sessionId ?: return@withLock false
-        if (state.isRecording) return@withLock true
-        if (!hasPreciseLocation()) return@withLock false
-        val session = repository.session(id) ?: return@withLock false
+        val id = state.sessionId ?: return@transition false
+        if (state.isRecording) return@transition true
+        if (!hasPreciseLocation()) return@transition false
+        val session = repository.session(id) ?: return@transition false
         withContext(Dispatchers.IO) { db.updateStatus(id, SessionStatus.ACTIVE) }
         val base = session.activeElapsedMs ?: 0
         LiveTracking.update { it.copy(isRecording = true, elapsedBaseMs = base, segmentStartWallMs = System.currentTimeMillis(), gpsStatus = "Starting GPS") }
@@ -92,9 +100,9 @@ class SessionController(
     }
 
     /** Stops recording and marks the session completed. Returns its id. */
-    suspend fun finish(): Long? = lock.withLock {
+    suspend fun finish(): Long? = transition {
         val state = LiveTracking.state.value
-        val id = state.sessionId ?: return@withLock null
+        val id = state.sessionId ?: return@transition null
         val elapsed = state.elapsedMs()
         withContext(Dispatchers.IO) {
             db.saveActiveElapsed(id, elapsed)
@@ -111,9 +119,10 @@ class SessionController(
      * rebooted) resumes recording; a `paused` one is loaded into [LiveTracking] for the HUD.
      * An active session that can no longer record (location revoked) is paused instead.
      */
-    suspend fun restore() = lock.withLock {
-        if (TrackingService.isRunning) return@withLock
-        val open = withContext(Dispatchers.IO) { db.getOpenSession() } ?: return@withLock
+    suspend fun restore() = transition {
+        // Already recording: a sticky restart, or a start/resume whose service hasn't come up yet.
+        if (TrackingService.isRunning || LiveTracking.state.value.isRecording) return@transition
+        val open = withContext(Dispatchers.IO) { db.getOpenSession() } ?: return@transition
         if (open.status == SessionStatus.ACTIVE && hasPreciseLocation()) {
             if (TrackingService.hasPersistedState(context, open.id)) {
                 // Same path as Android's sticky restart: continue the persisted segment.
@@ -121,7 +130,7 @@ class SessionController(
             } else {
                 startService(open.id, open.activeElapsedMs ?: 0)
             }
-            return@withLock
+            return@transition
         }
         if (open.status == SessionStatus.ACTIVE) {
             withContext(Dispatchers.IO) { db.updateStatus(open.id, SessionStatus.PAUSED) }

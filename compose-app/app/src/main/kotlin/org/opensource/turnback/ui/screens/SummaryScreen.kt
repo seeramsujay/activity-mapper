@@ -99,7 +99,7 @@ fun SummaryScreen(app: TurnBackApp, sessionId: Long, onBack: () -> Unit, onEdit:
     ) { padding ->
         if (s == null) return@ScreenScaffold
         val distance = remember(points) { Geo.trackDistanceMeters(points) }
-        val elevation = remember(points) { Geo.elevationGainLoss(points.map { it.altitude }) }
+        val elevation = remember(points) { Geo.trackElevation(points) }
         val duration = s.activeElapsedMs ?: ((points.lastOrNull()?.timestamp ?: 0L) - (points.firstOrNull()?.timestamp ?: 0L))
         val maxSpeed = points.maxOfOrNull { it.speed } ?: 0.0
 

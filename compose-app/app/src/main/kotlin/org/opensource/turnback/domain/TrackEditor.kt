@@ -16,12 +16,20 @@ object TrackEditor {
         return points.subList(from, to + 1).toList()
     }
 
+    /** True if the two tracks' time spans overlap (touching end to start is not an overlap). */
+    fun overlap(a: List<TrackPoint>, b: List<TrackPoint>): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        return a.first().timestamp < b.last().timestamp && b.first().timestamp < a.last().timestamp
+    }
+
     /**
      * Chronological merge of two tracks (stable for equal timestamps). The second track's
      * segments are renumbered after the first's, so the step between the two recordings never
-     * counts as distance or active time.
+     * counts as distance or active time. Tracks that overlap in time are refused (see [overlap]).
      */
     fun merge(first: List<TrackPoint>, second: List<TrackPoint>): List<TrackPoint> {
+        // Interleaved recordings have no single route: every step would cross between them.
+        require(!overlap(first, second)) { "These activities overlap in time, so they can't be merged into one track." }
         val offset = (first.maxOfOrNull { it.segment } ?: -1) + 1 - (second.minOfOrNull { it.segment } ?: 0)
         return (first + second.map { it.copy(segment = it.segment + offset) }).sortedBy { it.timestamp }
     }

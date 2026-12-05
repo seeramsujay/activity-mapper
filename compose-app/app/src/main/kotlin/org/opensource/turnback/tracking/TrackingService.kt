@@ -70,6 +70,8 @@ class TrackingService : Service() {
         private const val SAVE_ELAPSED_EVERY_TICKS = 2
         private const val STATIONARY_FIXES = 5
         private const val STATIONARY_INTERVAL_MS = 10_000L
+        // Upper bound for letting an in-flight fix finish on stop (altitude lookup + one insert).
+        private const val FIX_DRAIN_TIMEOUT_MS = 2_000L
 
         fun startIntent(context: Context, sessionId: Long, elapsedBaseMs: Long, config: TrackingConfig): Intent =
             Intent(context, TrackingService::class.java).apply {
@@ -210,11 +212,14 @@ class TrackingService : Service() {
     }
 
     override fun onDestroy() {
+        val wasRunning = isRunning
+        isRunning = false // queued fixes now return at once
         mainHandler.removeCallbacks(tick)
         callback?.let { fused.removeLocationUpdates(it) }
+        // quitSafely() does not wait for a fix already being processed. Let it finish (bounded),
+        // so no point is stored after the stop and the elapsed time below is final.
         fixThread.quitSafely()
-        val wasRunning = isRunning
-        isRunning = false
+        runCatching { fixThread.join(FIX_DRAIN_TIMEOUT_MS) }
         if (wasRunning && sessionId >= 0) runCatching { db.saveActiveElapsed(sessionId, activeElapsedMs()) }
         wakeLock?.takeIf { it.isHeld }?.release()
         // Explicit stop (pause/finish): don't resurrect this session on a restart.
@@ -286,7 +291,9 @@ class TrackingService : Service() {
         db.insertPoint(sessionId, point)
         lastStored = point
         val added = previous?.let { Geo.stepMeters(it, point) } ?: 0.0
+        // finish() may already have cleared or replaced the live state: never touch another session's.
         LiveTracking.update {
+            if (it.sessionId != sessionId) return@update it
             it.copy(
                 distanceMeters = it.distanceMeters + added,
                 track = it.track + (lat to lng),
@@ -318,11 +325,12 @@ class TrackingService : Service() {
     /** Called from both the tick (main thread) and fixes (fix thread). */
     @Synchronized
     private fun checkTurnBack() {
-        if (LiveTracking.state.value.turnBackAlerted) return
+        val live = LiveTracking.state.value
+        if (live.sessionId != sessionId || live.turnBackAlerted) return
         if (!TurnBackMath.isTurnBackDue(activeElapsedMs(), targetSeconds, bufferPct, activity)) return
         // The flag is per session in the database: a restarted service never alarms twice.
         val claimed = runCatching { db.claimTurnBack(sessionId, System.currentTimeMillis()) }.getOrElse { return }
-        LiveTracking.update { it.copy(turnIndex = (it.track.size - 1).coerceAtLeast(0)) }
+        LiveTracking.update { if (it.sessionId != sessionId) it else it.copy(turnIndex = (it.track.size - 1).coerceAtLeast(0)) }
         if (claimed) {
             TurnBackAlert.fire(this, activity, config.audioAlarms, config.hapticAlarms, config.autoPauseMusic)
         }

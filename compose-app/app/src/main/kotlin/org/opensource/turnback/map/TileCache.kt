@@ -147,7 +147,10 @@ class TileCache(context: Context) {
             // Write a unique temp file then rename, so readers never see a partial tile.
             val tmp = File.createTempFile("tile", ".tmp", f.parentFile)
             tmp.writeBytes(bytes)
-            if (!tmp.renameTo(f)) tmp.delete()
+            if (!tmp.renameTo(f)) {
+                tmp.delete()
+                return null // not stored: a pack must not count a tile that isn't on disk
+            }
             bytes
         } catch (e: TileServerRefused) {
             throw e
