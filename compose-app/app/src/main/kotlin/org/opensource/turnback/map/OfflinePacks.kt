@@ -47,7 +47,7 @@ class OfflinePacks(context: Context) {
             val dLat = radiusKm / 110.574
             val dLng = radiusKm / (111.320 * cos(centerLat * Math.PI / 180.0)).coerceAtLeast(0.01)
             return (minZoom..maxZoom).sumOf { z ->
-                val xs = kotlin.math.abs(TileMath.tileX(centerLng + dLng, z) - TileMath.tileX(centerLng - dLng, z)) + 1
+                val xs = TileMath.tileXs(centerLng - dLng, centerLng + dLng, z).size
                 val ys = kotlin.math.abs(TileMath.tileY(centerLat - dLat, z) - TileMath.tileY(centerLat + dLat, z)) + 1
                 xs * ys
             }

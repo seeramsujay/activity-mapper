@@ -2,6 +2,7 @@ package org.opensource.turnback.map
 
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
@@ -35,14 +36,30 @@ object TileMath {
 
     fun tileY(lat: Double, z: Int): Int = floor(latToY(lat, z.toDouble()) / TILE_SIZE).toInt().coerceIn(0, (1 shl z) - 1)
 
-    /** All tiles covering a lat/lng box at zoom [z]. */
+    /**
+     * Tile columns covering longitudes [west] eastward to [east] at zoom [z]. Either edge may lie
+     * outside [-180, 180] (a box around a centre near the antimeridian): columns past the edge
+     * wrap to the other side of the world instead of being clamped away. A span of 360 degrees
+     * or more covers every column. An edge exactly on a tile boundary does not pull in the next tile.
+     */
+    fun tileXs(west: Double, east: Double, z: Int): List<Int> {
+        val n = 1 shl z
+        if (east - west >= 360.0) return (0 until n).toList()
+        val x0 = floor((west + 180.0) / 360.0 * n).toInt()
+        val x1 = maxOf(x0, ceil((east + 180.0) / 360.0 * n).toInt() - 1)
+        return (x0..x1).map { Math.floorMod(it, n) }.distinct()
+    }
+
+    /**
+     * All tiles covering a lat/lng box at zoom [z]. Corners may come in either order; a box across
+     * the antimeridian is given with unnormalized longitudes (e.g. 179.9 to 180.1, see [tileXs]).
+     */
     fun tilesInBox(south: Double, west: Double, north: Double, east: Double, z: Int): List<TileKey> {
-        val x0 = tileX(west, z)
-        val x1 = tileX(east, z)
         val y0 = tileY(north, z)
         val y1 = tileY(south, z)
+        val xs = tileXs(minOf(west, east), maxOf(west, east), z)
         return buildList {
-            for (x in minOf(x0, x1)..maxOf(x0, x1)) for (y in minOf(y0, y1)..maxOf(y0, y1)) add(TileKey(z, x, y))
+            for (x in xs) for (y in minOf(y0, y1)..maxOf(y0, y1)) add(TileKey(z, x, y))
         }
     }
 }

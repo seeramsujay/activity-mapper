@@ -27,11 +27,31 @@ class TileMathTest {
     }
 
     @Test fun `box covers every tile and ignores corner order`() {
-        val box = TileMath.tilesInBox(51.4, -0.2, 51.6, 0.0, 12)
-        val xs = TileMath.tileX(-0.2, 12)..TileMath.tileX(0.0, 12)
+        val box = TileMath.tilesInBox(51.4, -0.2, 51.6, 0.05, 12)
+        val xs = TileMath.tileX(-0.2, 12)..TileMath.tileX(0.05, 12)
         val ys = TileMath.tileY(51.6, 12)..TileMath.tileY(51.4, 12)
         assertEquals(xs.count() * ys.count(), box.size)
-        assertEquals(box.toSet(), TileMath.tilesInBox(51.6, 0.0, 51.4, -0.2, 12).toSet())
+        assertEquals(box.toSet(), TileMath.tilesInBox(51.6, 0.05, 51.4, -0.2, 12).toSet())
+    }
+
+    @Test fun `an edge exactly on a tile boundary does not pull in the next column`() {
+        // Longitude 0 is the left edge of column 2048 at z12.
+        assertEquals((TileMath.tileX(-0.2, 12)..2047).toList(), TileMath.tileXs(-0.2, 0.0, 12))
+        assertEquals(listOf(TileMath.tileX(10.0, 12)), TileMath.tileXs(10.0, 10.0, 12))
+        // The world's east edge is column n-1, not a wrap to column 0.
+        assertEquals(listOf(15), TileMath.tileXs(179.0, 180.0, 4))
+    }
+
+    @Test fun `columns wrap across the antimeridian instead of being clamped`() {
+        val z = 10
+        val n = 1 shl z
+        // 179.9 -> 180.1 spans the last column and the first one.
+        assertEquals(listOf(n - 1, 0), TileMath.tileXs(179.9, 180.1, z))
+        assertEquals(listOf(n - 1, 0), TileMath.tileXs(-180.1, -179.9, z))
+        // An unnormalized box lands on the same columns as its normalized twin.
+        assertEquals(TileMath.tileXs(-170.0, -169.0, z), TileMath.tileXs(190.0, 191.0, z))
+        // 360 degrees or more is the whole world, each column once.
+        assertEquals((0 until n).toList(), TileMath.tileXs(-200.0, 200.0, z))
     }
 
     @Test fun `tile source fills its URL template`() {

@@ -22,6 +22,25 @@ class OfflinePacksTest {
         assertEquals(340, TileMath.tileY(51.5, 10))
     }
 
+    @Test fun `a pack near the antimeridian covers both sides of it`() {
+        for (lng in listOf(179.99, -179.99)) {
+            val plan = OfflinePacks.plan(-17.0, lng, 5.0, 10, 13) // Fiji straddles 180
+            assertEquals(plan.size, OfflinePacks.count(-17.0, lng, 5.0, 10, 13))
+            assertEquals(plan.size, plan.toSet().size)
+            for (z in 10..13) {
+                val xs = plan.filter { it.z == z }.map { it.x }.toSet()
+                assertTrue("z$z has the first column", 0 in xs)
+                assertTrue("z$z has the last column", (1 shl z) - 1 in xs)
+            }
+        }
+        // Same area either side of the line: same tiles.
+        assertEquals(OfflinePacks.plan(-17.0, 179.99, 5.0, 12, 12).size, OfflinePacks.plan(-17.0, -179.99, 5.0, 12, 12).size)
+    }
+
+    @Test fun `a pack centred on an unnormalized longitude matches its normalized twin`() {
+        assertEquals(OfflinePacks.plan(10.0, -170.0, 5.0, 10, 12).toSet(), OfflinePacks.plan(10.0, 190.0, 5.0, 10, 12).toSet())
+    }
+
     @Test fun `a larger radius never needs fewer tiles`() {
         assertTrue(OfflinePacks.count(0.0, 0.0, 10.0, 10, 14) >= OfflinePacks.count(0.0, 0.0, 5.0, 10, 14))
     }
