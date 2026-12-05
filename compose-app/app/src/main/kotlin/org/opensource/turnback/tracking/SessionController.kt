@@ -23,8 +23,8 @@ import org.opensource.turnback.settings.SettingsRepository
  *
  * Timing model: elapsed = active workout time. Pausing stops the service (no points while on a
  * break) and persists the elapsed time; resuming restarts the service with it as the base.
- * While the process is dead during an *active* session the clock keeps running (see
- * [TrackingService]).
+ * Time the process is dead during an *active* session is not counted: a restart resumes from
+ * the last saved total (see [TrackingService]).
  */
 class SessionController(
     private val context: Context,

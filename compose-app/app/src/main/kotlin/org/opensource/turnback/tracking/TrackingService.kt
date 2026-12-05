@@ -47,9 +47,10 @@ import java.util.Locale
  * - Every start opens a new recording segment; distance is measured between stored points of
  *   the same segment, exactly as [Geo.trackDistanceMeters] rebuilds it from the database.
  * - Fires the turn-back alarm from a timer tick too, so it sounds without fresh GPS fixes.
- * - Restart rule: the workout clock keeps running while the process is dead (the user is still
- *   out). Both Android's sticky restart and [SessionController.restore] resume from the same
- *   persisted segment start, so they agree on elapsed time.
+ * - Restart rule: time the process was dead is not active time. The total is saved every ~6 s
+ *   and on stop; both Android's sticky restart and [SessionController.restore] resume from that
+ *   saved total with a fresh segment clock (and a new recording segment), so they agree on
+ *   elapsed time and a restart loses at most a few seconds.
  *
  * Start/stop it through [SessionController], never directly.
  */
