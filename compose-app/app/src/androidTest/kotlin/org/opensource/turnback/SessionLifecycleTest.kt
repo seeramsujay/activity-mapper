@@ -53,22 +53,24 @@ class SessionLifecycleTest {
     private val servicePrefs get() = app.getSharedPreferences("tracking_service_state", Context.MODE_PRIVATE)
 
     @Before fun setUp() {
-        closeAnyOpenSession()
+        // Never touch a recording the test didn't create: refuse to run instead of closing it.
+        val open = db.getOpenSession()
+        assertNull(
+            "The app has an open session (#${open?.id}, ${open?.status}). Finish it in the app, then rerun; these tests won't close it.",
+            open,
+        )
+        assertFalse("A recording is running; stop it before running these tests.", TrackingService.isRunning)
         scenario = ActivityScenario.launch(MainActivity::class.java)
         Thread.sleep(500) // let the activity's own restore() (a no-op now) finish
     }
 
     @After fun tearDown() {
-        closeAnyOpenSession()
-        created.forEach { db.deleteSession(it) }
-        scenario.close()
-    }
-
-    private fun closeAnyOpenSession() {
-        runBlocking { if (LiveTracking.state.value.sessionId != null) controller.finish() }
+        // Clean up only what this test created.
+        runBlocking { if (LiveTracking.state.value.sessionId in created) controller.finish() }
         waitUntil("service stopped") { !TrackingService.isRunning }
-        db.getOpenSession()?.let { db.updateStatus(it.id, SessionStatus.COMPLETED) }
-        servicePrefs.edit { clear() }
+        if (servicePrefs.getLong("session_id", -1) in created) servicePrefs.edit(commit = true) { clear() }
+        created.forEach { db.deleteSession(it) }
+        if (::scenario.isInitialized) scenario.close()
     }
 
     private fun waitUntil(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
@@ -181,9 +183,11 @@ class SessionLifecycleTest {
     @Test fun turnBackAlarmIsClaimedOnceAcrossPauseAndResume() {
         // 3 s target -> outbound limit 1 s, so the first 3 s tick fires the alarm.
         val id = start(target = 3)
-        waitUntil("alarm fired", timeoutMs = 8_000) { db.getSession(id)!!.turnBackTriggeredAt != null }
+        // The service stores the claim first, then publishes it: wait for both.
+        waitUntil("alarm fired", timeoutMs = 8_000) {
+            db.getSession(id)!!.turnBackTriggeredAt != null && LiveTracking.state.value.turnBackAlerted
+        }
         val firedAt = db.getSession(id)!!.turnBackTriggeredAt
-        assertTrue(LiveTracking.state.value.turnBackAlerted)
 
         runBlocking { controller.pause() }
         waitUntil("service stopped") { !TrackingService.isRunning }
