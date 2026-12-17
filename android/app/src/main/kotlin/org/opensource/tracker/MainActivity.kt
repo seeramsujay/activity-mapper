@@ -27,6 +27,9 @@ class MainActivity : FlutterActivity() {
     private val CONTROL_CHANNEL = "org.opensource.tracker/control"
     private val TELEMETRY_CHANNEL = "org.opensource.tracker/telemetry"
     private val PERMISSION_REQUEST_CODE = 1001
+    private val BACKGROUND_PERMISSION_REQUEST_CODE = 1002
+    private val PREFS_NAME = "turnback_permissions"
+    private val PREF_BACKGROUND_ASKED = "background_location_asked"
 
     private var eventSink: EventChannel.EventSink? = null
     private var pendingStartTrackingCall: (() -> Unit)? = null
@@ -52,11 +55,33 @@ class MainActivity : FlutterActivity() {
         ActivityCompat.requestPermissions(this, permissions.toTypedArray(), PERMISSION_REQUEST_CODE)
     }
 
+    /**
+     * Asks once for "Allow all the time" location (Android 10+). Tracking itself only needs
+     * while-in-use access because the foreground service starts while the app is visible, but
+     * a START_STICKY restart after the OS kills the process starts from the background, which
+     * Android 14 only allows with background location. Android 11+ requires this to be a
+     * separate request after the foreground grant; it is asked once so later workouts start
+     * without an extra prompt.
+     */
+    private fun maybeRequestBackgroundLocation() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(PREF_BACKGROUND_ASKED, false)) return
+        prefs.edit().putBoolean(PREF_BACKGROUND_ASKED, true).apply()
+        ActivityCompat.requestPermissions(
+            this,
+            arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+            BACKGROUND_PERMISSION_REQUEST_CODE
+        )
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == PERMISSION_REQUEST_CODE) {
             val locationGranted = hasLocationPermissions()
             if (locationGranted) {
+                maybeRequestBackgroundLocation()
                 if (pendingStartTrackingCall != null) {
                     pendingStartTrackingCall?.invoke()
                 } else {
@@ -160,6 +185,10 @@ class MainActivity : FlutterActivity() {
 
                     if (hasLocationPermissions()) {
                         startAction()
+                        // Installs that granted foreground location before this request existed
+                        // never reach onRequestPermissionsResult; ask them here (once). Tracking
+                        // has already started and does not depend on the answer.
+                        maybeRequestBackgroundLocation()
                     } else {
                         pendingStartTrackingCall = startAction
                         pendingResult = result
@@ -367,6 +396,20 @@ class MainActivity : FlutterActivity() {
                         result.error("SAVE_FAILED", e.message, null)
                     }
                 }
+                "openUrl" -> {
+                    val url = call.argument<String>("url")
+                    // Only web links: this channel must not become a generic intent launcher.
+                    if (url == null || !url.startsWith("https://")) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                }
                 "requestIgnoreBatteryOptimizations" -> {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -394,7 +437,7 @@ class MainActivity : FlutterActivity() {
                     eventSink = events
                     
                     // Bind native telemetry listener
-                    GpsLoggingService.telemetryListener = { lat, lng, alt, acc, speed, time ->
+                    GpsLoggingService.telemetryListener = { lat, lng, alt, acc, speed, time, distanceM ->
                         // Ensure we post updates back to the UI thread main looper
                         runOnUiThread {
                             eventSink?.success(mapOf(
@@ -406,7 +449,9 @@ class MainActivity : FlutterActivity() {
                                 "accuracy" to acc.toDouble(),
                                 "speed" to speed.toDouble(),
                                 "time" to time,
-                                "timestamp" to time
+                                "timestamp" to time,
+                                // Drift-filtered distance; the HUD shows this instead of re-summing fixes.
+                                "distanceM" to distanceM
                             ))
                         }
                     }

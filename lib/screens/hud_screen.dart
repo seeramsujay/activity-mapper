@@ -11,6 +11,7 @@ import '../services/db_service.dart';
 import '../services/exercise_stats_service.dart';
 import '../services/platform_service.dart';
 import '../services/rally_service.dart';
+import '../services/return_path.dart';
 import '../services/session_control_service.dart';
 import '../services/settings_service.dart';
 import '../services/unit_format.dart';
@@ -84,6 +85,8 @@ class _HudScreenState extends State<HudScreen> {
   Duration _totalElapsed = Duration.zero; // total time
   Timer? _timer;
   StreamSubscription? _telemetrySub;
+  bool _loadingHistory = true;
+  final List<dynamic> _pendingTelemetry = [];
 
   // Detailed metrics
   double _maxSpeed = 0.0;
@@ -123,6 +126,22 @@ class _HudScreenState extends State<HudScreen> {
   bool _arrivedAtFinishLine = false;
   bool _freeRunReturning = false;
 
+  // Return leg: the outbound track ends at _turnIndex; _returnPath matches the user against it.
+  int? _turnIndex;
+  ReturnPath? _returnPath;
+  double _returnRemainingKm = 0.0;
+
+  /// True once the user is heading back (alarm fired, banner acknowledged, or free-run return).
+  bool get _isReturning => _turnBackTriggered || _userDismissedTurnBack || _freeRunReturning;
+
+  /// Marks the current position as the turnaround point (first call wins).
+  void _markTurnaround() {
+    if (_turnIndex != null || _points.isEmpty) return;
+    _turnIndex = _points.length - 1;
+    _returnPath = ReturnPath.fromTrack(_points, _turnIndex!);
+    _returnRemainingKm = _returnPath!.outboundKm;
+  }
+
   // Rally navigation state variables
   RallyNavigationEngine? _rallyEngine;
   RallyNavigationState? _rallyState;
@@ -138,6 +157,12 @@ class _HudScreenState extends State<HudScreen> {
   StreamSubscription<BleSensorData>? _bleSensorSub;
   bool _isOledDimmed = false;
   Timer? _inactivityTimer;
+
+  /// Blanks the OLED screen at once (the battery-saver button); any touch wakes it again.
+  void _toggleOledDimming() {
+    _inactivityTimer?.cancel();
+    setState(() => _isOledDimmed = !_isOledDimmed);
+  }
 
   void _resetInactivityTimer() {
     _inactivityTimer?.cancel();
@@ -502,6 +527,10 @@ class _HudScreenState extends State<HudScreen> {
         _flashTimer?.cancel();
         _turnBackTriggered = false;
         _userDismissedTurnBack = false;
+        // A new countdown means a new outbound leg: the next alarm captures a fresh turnaround.
+        _turnIndex = null;
+        _returnPath = null;
+        _returnRemainingKm = 0.0;
       }
     });
     return true;
@@ -519,6 +548,7 @@ class _HudScreenState extends State<HudScreen> {
     );
     if (_elapsed.inSeconds < limit) return;
     _turnBackTriggered = true;
+    _markTurnaround();
     _startFlashingTimer();
     SessionControlService.instance.fireTurnBackIfUnclaimed(widget.sessionId, widget.activityType);
   }
@@ -591,9 +621,23 @@ class _HudScreenState extends State<HudScreen> {
   }
 
   Future<void> _loadExistingData() async {
+    try {
+      await _loadStoredSession();
+    } catch (e, stack) {
+      debugPrint('HUD history load failed: $e\n$stack');
+    } finally {
+      // Never leave live fixes buffered (e.g. the DB read threw or the screen was closed).
+      if (_loadingHistory) _finishHistoryLoad(0);
+    }
+  }
+
+  Future<void> _loadStoredSession() async {
     final dbHelper = DbService.instance;
     final session = await dbHelper.getSession(widget.sessionId);
-    if (session == null) return;
+    if (session == null) {
+      _finishHistoryLoad(0);
+      return;
+    }
     final storedPoints = await dbHelper.getPoints(widget.sessionId);
     final recoveredElapsed = await SessionControlService.instance.recoverElapsed(session);
     final bool isPausedInDb = session['status'] == 'paused';
@@ -606,12 +650,13 @@ class _HudScreenState extends State<HudScreen> {
       final p = storedPoints[i];
       if (i > 0) {
         final prev = storedPoints[i - 1];
-        runningKm += _distanceBetween(
+        final step = _distanceBetween(
           (prev['lat'] as num).toDouble(),
           (prev['lng'] as num).toDouble(),
           (p['lat'] as num).toDouble(),
           (p['lng'] as num).toDouble(),
         );
+        if (DbService.countsTowardDistance((p['speed'] as num?)?.toDouble(), step)) runningKm += step;
       }
       samples.add(TelemetrySample(
         distanceKm: runningKm,
@@ -622,6 +667,7 @@ class _HudScreenState extends State<HudScreen> {
     }
 
     if (!mounted) return;
+    final int lastStoredTs = storedPoints.isNotEmpty ? (storedPoints.last['timestamp'] as num).toInt() : 0;
     setState(() {
       _startTime = DateTime.fromMillisecondsSinceEpoch(session['start_time'] as int);
       _turnBackTriggered = session['turn_back_triggered_at'] != null;
@@ -641,6 +687,19 @@ class _HudScreenState extends State<HudScreen> {
         ..clear()
         ..addAll(samples);
       _calculateSummaryMetrics(storedPoints);
+
+      // Reopened after the turn-back: the turnaround is the last point logged before the alarm.
+      final triggeredAt = (session['turn_back_triggered_at'] as num?)?.toInt();
+      if (triggeredAt != null && _points.isNotEmpty) {
+        int idx = 0;
+        for (int i = 0; i < storedPoints.length; i++) {
+          if ((storedPoints[i]['timestamp'] as num).toInt() <= triggeredAt) idx = i;
+        }
+        _turnIndex = idx;
+        _returnPath = ReturnPath.fromTrack(_points, idx);
+        final last = _points.last;
+        _returnRemainingKm = _returnPath!.remainingKm(last.x, last.y);
+      }
     });
     final storedWaypoints = await dbHelper.getWaypoints(widget.sessionId);
     if (mounted) {
@@ -650,8 +709,7 @@ class _HudScreenState extends State<HudScreen> {
           ..addAll(storedWaypoints);
       });
     }
-    if (false) {
-    });
+    _finishHistoryLoad(lastStoredTs);
 
     if (_turnBackTriggered) {
       _startFlashingTimer();
@@ -689,13 +747,13 @@ class _HudScreenState extends State<HudScreen> {
 
       if (i > 0) {
         final prev = points[i - 1];
-        dist += _distanceBetween(
+        final step = _distanceBetween(
           (prev['lat'] as num).toDouble(),
           (prev['lng'] as num).toDouble(),
           (p['lat'] as num).toDouble(),
           (p['lng'] as num).toDouble(),
         );
-
+        if (DbService.countsTowardDistance(speed, step)) dist += step;
       }
       elevation.add(alt);
     }
@@ -723,15 +781,6 @@ class _HudScreenState extends State<HudScreen> {
     return 12742 * asin(sqrt(a));
   }
 
-  double get _returnPathRemainingKm {
-    if (_points.length < 2) return 0.0;
-    double dist = 0.0;
-    for (int i = 0; i < _points.length - 1; i++) {
-      dist += _distanceBetween(_points[i].x, _points[i].y, _points[i + 1].x, _points[i + 1].y);
-    }
-    return dist;
-  }
-
   void _startTimer() {
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!mounted) return;
@@ -755,116 +804,149 @@ class _HudScreenState extends State<HudScreen> {
 
   void _startTelemetryStream() {
     _telemetrySub = PlatformService.instance.telemetryStream.listen((data) {
-      if (!mounted || _isPaused) return;
+      // Until the stored track is loaded, hold live fixes so the history load can't wipe them.
+      if (_loadingHistory) {
+        _pendingTelemetry.add(data);
+        return;
+      }
+      _onTelemetry(data);
+    });
+  }
 
-      final double lat = ((data['lat'] ?? 0.0) as num).toDouble();
-      final double lng = ((data['lng'] ?? 0.0) as num).toDouble();
-      final double alt = ((data['alt'] ?? data['altitude'] ?? 0.0) as num).toDouble();
-      final double acc = ((data['acc'] ?? data['accuracy'] ?? 0.0) as num).toDouble();
-      final double speed = ((data['speed'] ?? 0.0) as num).toDouble();
+  /// Applies buffered live fixes once the stored track is in place, skipping any the history
+  /// load already contained.
+  void _finishHistoryLoad(int lastStoredTimestampMs) {
+    _loadingHistory = false;
+    final pending = List.of(_pendingTelemetry);
+    _pendingTelemetry.clear();
+    for (final data in pending) {
+      final ts = ((data is Map ? (data['timestamp'] ?? data['time']) : null) as num?)?.toInt() ?? 0;
+      if (ts > lastStoredTimestampMs) _onTelemetry(data);
+    }
+  }
 
-      setState(() {
-        if (_points.isNotEmpty) {
-          final lastPoint = _points.last;
+  void _onTelemetry(dynamic data) {
+    if (!mounted || _isPaused) return;
+
+    final double lat = ((data['lat'] ?? 0.0) as num).toDouble();
+    final double lng = ((data['lng'] ?? 0.0) as num).toDouble();
+    final double alt = ((data['alt'] ?? data['altitude'] ?? 0.0) as num).toDouble();
+    final double acc = ((data['acc'] ?? data['accuracy'] ?? 0.0) as num).toDouble();
+    final double speed = ((data['speed'] ?? 0.0) as num).toDouble();
+
+    setState(() {
+      if (_points.isNotEmpty) {
+        final lastPoint = _points.last;
+        // Prefer the native service's drift-filtered total so the HUD matches the notification;
+        // fall back to the same filter locally for platforms that don't send it.
+        final nativeKm = DbService.nativeDistanceKm(data);
+        if (nativeKm != null) {
+          _distanceKm = nativeKm;
+        } else {
           final d = _distanceBetween(lastPoint.x, lastPoint.y, lat, lng);
-          _distanceKm += d;
-
-          _elevation.add(alt);
-          _totalAscent = _elevation.gain;
-          _totalDescent = _elevation.loss;
+          if (DbService.countsTowardDistance(speed, d)) _distanceKm += d;
         }
 
-        _points.add(Point(lat, lng));
-        _telemetryPoints.add(LocationPoint(
-          sessionId: widget.sessionId,
-          timestamp: DateTime.now(),
+        _elevation.add(alt);
+        _totalAscent = _elevation.gain;
+        _totalDescent = _elevation.loss;
+      }
+
+      _points.add(Point(lat, lng));
+      _telemetryPoints.add(LocationPoint(
+        sessionId: widget.sessionId,
+        timestamp: DateTime.now(),
+        lat: lat,
+        lng: lng,
+        altitude: alt,
+        accuracy: acc,
+        speed: speed,
+      ));
+      if (_isReturning) {
+        _markTurnaround();
+        _returnRemainingKm = _returnPath?.remainingKm(lat, lng) ?? 0.0;
+      }
+      _currentSpeed = speed;
+      _altitude = alt;
+      _accuracy = acc;
+
+      _chartSamples.add(TelemetrySample(
+        distanceKm: _distanceKm,
+        elapsedSeconds: _elapsed.inSeconds.toDouble(),
+        speedKmh: speed * 3.6,
+        altitudeMeters: alt,
+        // Only real sensor readings are recorded; demo values stay out of the workout.
+        heartRateBpm: _sensorData.isLive && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
+        cadenceRpm: _sensorData.isLive && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
+      ));
+
+      if (speed > _maxSpeed) _maxSpeed = speed;
+      if (alt < _minAltitude) _minAltitude = alt;
+      if (alt > _maxAltitude) _maxAltitude = alt;
+
+      if (_elapsed.inSeconds > 0) {
+        _avgSpeed = (_distanceKm * 1000) / _elapsed.inSeconds;
+      }
+
+      // Rally engine update
+      if (_rallyEngine != null) {
+        final wasOffRoute = _rallyState?.isOffRoute ?? false;
+        _rallyState = _rallyEngine!.updateNavigation(lat, lng);
+        if (_rallyState!.isOffRoute && !wasOffRoute) {
+          HapticFeedback.heavyImpact();
+        }
+      }
+
+      // P2P Mesh Telemetry Broadcast (Active only in Colab flavor)
+      if (PlatformService.isColabMode && P2pMeshService.instance.isActive) {
+        P2pMeshService.instance.updateLocalPosition(
           lat: lat,
           lng: lng,
-          altitude: alt,
-          accuracy: acc,
-          speed: speed,
-        ));
-        _currentSpeed = speed;
-        _altitude = alt;
-        _accuracy = acc;
-
-        _chartSamples.add(TelemetrySample(
-          distanceKm: _distanceKm,
-          elapsedSeconds: _elapsed.inSeconds.toDouble(),
           speedKmh: speed * 3.6,
-          altitudeMeters: alt,
-          heartRateBpm: _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? _sensorData.heartRateBpm : null,
-          cadenceRpm: _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? _sensorData.cadenceRpm : null,
-        ));
+          altitude: alt,
+        );
+      }
 
-        if (speed > _maxSpeed) _maxSpeed = speed;
-        if (alt < _minAltitude) _minAltitude = alt;
-        if (alt > _maxAltitude) _maxAltitude = alt;
+      // Turn-back check on GPS point arrival
+      _checkTurnBack();
 
-        if (_elapsed.inSeconds > 0) {
-          _avgSpeed = (_distanceKm * 1000) / _elapsed.inSeconds;
+      // Finish Line Arrival Check (Within 30 meters of Start Point after turning back)
+      if ((_freeRunReturning || _userDismissedTurnBack) && !_arrivedAtFinishLine && _points.length > 15 && _distanceKm > 0.15) {
+        final startPoint = _points.first;
+        final distToStartKm = _distanceBetween(startPoint.x, startPoint.y, lat, lng);
+        if (distToStartKm <= 0.03) { // 30 meters
+          _arrivedAtFinishLine = true;
+          _flashTimer?.cancel();
+          PlatformService.instance.triggerTurnBackAlert(activityType: widget.activityType);
+          _showFinishLineArrivalDialog();
         }
+      }
 
-        // Rally engine update
-        if (_rallyEngine != null) {
-          final wasOffRoute = _rallyState?.isOffRoute ?? false;
-          _rallyState = _rallyEngine!.updateNavigation(lat, lng);
-          if (_rallyState!.isOffRoute && !wasOffRoute) {
-            HapticFeedback.heavyImpact();
-          }
-        }
-
-        // P2P Mesh Telemetry Broadcast (Active only in Colab flavor)
-        if (PlatformService.isColabMode && P2pMeshService.instance.isActive) {
-          P2pMeshService.instance.updateLocalPosition(
-            lat: lat,
-            lng: lng,
-            speedKmh: speed * 3.6,
-            altitude: alt,
-          );
-        }
-
-        // Turn-back check on GPS point arrival
-        _checkTurnBack();
-
-        // Finish Line Arrival Check (Within 30 meters of Start Point after turning back)
-        if ((_freeRunReturning || _userDismissedTurnBack) && !_arrivedAtFinishLine && _points.length > 15 && _distanceKm > 0.15) {
-          final startPoint = _points.first;
-          final distToStartKm = _distanceBetween(startPoint.x, startPoint.y, lat, lng);
-          if (distToStartKm <= 0.03) { // 30 meters
-            _arrivedAtFinishLine = true;
-            _flashTimer?.cancel();
-            PlatformService.instance.triggerTurnBackAlert(activityType: widget.activityType);
-            _showFinishLineArrivalDialog();
-          }
-        }
-
-        // Speed/Pace Hysteresis (Scaled by rolling median distance)
-        final hysteresisTicks = _adaptiveHysteresisTicks;
-        if (_isSpeedMode) {
-          if (speed < _speedThresholdMps) {
-            _consecutivePaceTicks++;
-            _consecutiveSpeedTicks = 0;
-          } else {
-            _consecutivePaceTicks = 0;
-          }
-          if (_consecutivePaceTicks >= hysteresisTicks) {
-            _isSpeedMode = false;
-            _consecutivePaceTicks = 0;
-          }
+      // Speed/Pace Hysteresis (Scaled by rolling median distance)
+      final hysteresisTicks = _adaptiveHysteresisTicks;
+      if (_isSpeedMode) {
+        if (speed < _speedThresholdMps) {
+          _consecutivePaceTicks++;
+          _consecutiveSpeedTicks = 0;
         } else {
-          if (speed >= _speedThresholdMps) {
-            _consecutiveSpeedTicks++;
-            _consecutivePaceTicks = 0;
-          } else {
-            _consecutiveSpeedTicks = 0;
-          }
-          if (_consecutiveSpeedTicks >= hysteresisTicks) {
-            _isSpeedMode = true;
-            _consecutiveSpeedTicks = 0;
-          }
+          _consecutivePaceTicks = 0;
         }
-      });
+        if (_consecutivePaceTicks >= hysteresisTicks) {
+          _isSpeedMode = false;
+          _consecutivePaceTicks = 0;
+        }
+      } else {
+        if (speed >= _speedThresholdMps) {
+          _consecutiveSpeedTicks++;
+          _consecutivePaceTicks = 0;
+        } else {
+          _consecutiveSpeedTicks = 0;
+        }
+        if (_consecutiveSpeedTicks >= hysteresisTicks) {
+          _isSpeedMode = true;
+          _consecutiveSpeedTicks = 0;
+        }
+      }
     });
   }
 
@@ -933,8 +1015,8 @@ class _HudScreenState extends State<HudScreen> {
                 telemetryPoints: _telemetryPoints,
                 waypoints: _waypoints,
                 brightness: brightness,
-                isReturning: _freeRunReturning,
-                returnPathRemainingKm: _returnPathRemainingKm,
+                isReturning: _isReturning,
+                returnPathRemainingKm: _returnRemainingKm,
               ),
 
               // 2. Top 1-Line Glassmorphism Status Strip
@@ -979,10 +1061,10 @@ class _HudScreenState extends State<HudScreen> {
                 activityType: widget.activityType,
                 isSpeedMode: _isSpeedMode,
                 isPaused: _isPaused,
-                isReturning: _freeRunReturning,
-                remainingReturnDuration: remainingOutboundSeconds > 0
-                    ? Duration(seconds: remainingOutboundSeconds)
-                    : null,
+                isReturning: _isReturning,
+                remainingReturnDuration: Duration(
+                  seconds: _isReturning ? remainingTotalSeconds : remainingOutboundSeconds,
+                ),
                 graphPoints: _chartSamples.map((s) => GraphPoint(
                   distanceKm: s.distanceKm,
                   elapsedSeconds: s.elapsedSeconds,
@@ -998,9 +1080,16 @@ class _HudScreenState extends State<HudScreen> {
                     _pauseTracking();
                   }
                 },
-                onFinish: _showExitConfirmDialog,
+                onFinish: _showFinishConfirmDialog,
                 onAddWaypoint: _showAddWaypointDialog,
                 onToggleOled: _toggleOledDimming,
+                onOpenComms: PlatformService.isColabMode && P2pMeshService.instance.isActive
+                    ? () => ColabCommsSheet.show(
+                          context,
+                          currentLat: _points.isNotEmpty ? _points.last.x : 0.0,
+                          currentLng: _points.isNotEmpty ? _points.last.y : 0.0,
+                        )
+                    : null,
                 onToggleGoogleMaps: _toggleGoogleMapsMode,
                 googleMapsMode: _googleMapsMode,
                 brightness: brightness,
@@ -1159,13 +1248,13 @@ class _HudScreenState extends State<HudScreen> {
                       ],
                     ),
                     Text(
-                      _turnBackTriggered
-                          ? 'Return: ${_formatDuration(Duration(seconds: remainingTotalSeconds))}'
+                      _isReturning
+                          ? 'Return: ${_formatDuration(Duration(seconds: remainingTotalSeconds))} · ${UnitFormat.distance(_returnRemainingKm)} to start'
                           : 'Turn Back: ${_formatDuration(Duration(seconds: remainingOutboundSeconds))}',
                       style: TextStyle(
                         fontSize: 9.5,
                         fontWeight: FontWeight.w800,
-                        color: _turnBackTriggered ? const Color(0xFFDC2626) : textColor.withValues(alpha: 0.7),
+                        color: _isReturning ? const Color(0xFFDC2626) : textColor.withValues(alpha: 0.7),
                       ),
                     ),
                   ],
@@ -1217,6 +1306,7 @@ class _HudScreenState extends State<HudScreen> {
             _turnBackTriggered = false;
             _userDismissedTurnBack = true;
             _freeRunReturning = true;
+            _markTurnaround();
           });
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
@@ -1346,206 +1436,6 @@ class _HudScreenState extends State<HudScreen> {
             ],
           ),
         ),
-    );
-  }
-
-  Widget _buildCollapsedBottomControlBar({
-    required Color textColor,
-    required Color cardBg,
-    required Color borderColor,
-    required Color accentColor,
-    required bool isDark,
-  }) {
-    return Positioned(
-      bottom: 16,
-      left: 16,
-      right: 16,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: (isDark ? const Color(0xFF14171C) : Colors.white).withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: borderColor, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              // 1. STATS & GRAPHS Button (68dp x 68dp touch target)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _openStatsAndGraphsModal(context);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: accentColor.withValues(alpha: 0.4)),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.bar_chart_rounded, color: accentColor, size: 24),
-                        const SizedBox(height: 2),
-                        Text(
-                          'STATS',
-                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: accentColor, letterSpacing: 0.5),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 2. Google Maps Passive Piggyback Toggle (Heavy-Glove >=68dp touch target)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: _toggleGoogleMapsMode,
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: _googleMapsMode
-                          ? const Color(0xFF10B981).withValues(alpha: 0.18)
-                          : (isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.04)),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: _googleMapsMode ? const Color(0xFF10B981) : borderColor,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          _googleMapsMode ? Icons.battery_charging_full_rounded : Icons.navigation_outlined,
-                          color: _googleMapsMode ? const Color(0xFF10B981) : textColor.withValues(alpha: 0.7),
-                          size: 24,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _googleMapsMode ? 'G-MAPS' : 'GPS',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w900,
-                            color: _googleMapsMode ? const Color(0xFF10B981) : textColor.withValues(alpha: 0.7),
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 2. Colab COMMS Button (if Colab active, 68dp touch target)
-              if (PlatformService.isColabMode && P2pMeshService.instance.isActive) ...[
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      HapticFeedback.heavyImpact();
-                      ColabCommsSheet.show(
-                        context,
-                        currentLat: _points.isNotEmpty ? _points.last.x : 0.0,
-                        currentLng: _points.isNotEmpty ? _points.last.y : 0.0,
-                      );
-                    },
-                    child: Container(
-                      constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFF10B981)),
-                      ),
-                      child: const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.campaign_rounded, color: Color(0xFF10B981), size: 24),
-                          SizedBox(height: 2),
-                          Text(
-                            'COMMS',
-                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: Color(0xFF10B981), letterSpacing: 0.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-
-              // 3. Pause / Resume Button (68dp min height)
-              Expanded(
-                child: SizedBox(
-                  height: 68,
-                  child: OutlinedButton.icon(
-                    icon: Icon(_isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 26),
-                    label: Text(
-                      _isPaused ? 'RESUME' : 'PAUSE',
-                      style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8, fontSize: 13),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: textColor,
-                      side: BorderSide(color: borderColor, width: 1.5),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                    ),
-                    onPressed: () {
-                      HapticFeedback.heavyImpact();
-                      if (_isPaused) {
-                        _showResumeOptionsDialog();
-                      } else {
-                        _pauseTracking();
-                      }
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 4. Finish Button (68dp min height)
-              Expanded(
-                child: SizedBox(
-                  height: 68,
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.stop_rounded, size: 26),
-                    label: const Text(
-                      'FINISH',
-                      style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8, fontSize: 13),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                      elevation: 0,
-                    ),
-                    onPressed: _showFinishConfirmDialog,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -1719,7 +1609,7 @@ class _HudScreenState extends State<HudScreen> {
                                   children: [
                                     Text('HEART RATE', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: textColor.withValues(alpha: 0.5))),
                                     Text(
-                                      _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? '${_sensorData.heartRateBpm} BPM' : '-- BPM',
+                                      _sensorData.isConnected && _sensorData.heartRateBpm > 0 ? '${_sensorData.heartRateBpm} BPM${_sensorData.isSimulated ? ' (demo)' : ''}' : '-- BPM',
                                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: textColor),
                                     ),
                                   ],
@@ -1746,7 +1636,7 @@ class _HudScreenState extends State<HudScreen> {
                                   children: [
                                     Text('CADENCE', style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w800, color: textColor.withValues(alpha: 0.5))),
                                     Text(
-                                      _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? '${_sensorData.cadenceRpm} RPM' : '-- RPM',
+                                      _sensorData.isConnected && _sensorData.cadenceRpm > 0 ? '${_sensorData.cadenceRpm} RPM${_sensorData.isSimulated ? ' (demo)' : ''}' : '-- RPM',
                                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w900, color: textColor),
                                     ),
                                   ],

@@ -67,7 +67,7 @@ class GpsLoggingService : Service(), LocationListener {
             private set
 
         // Direct callback hook to MainActivity (fast, in-process telemetry stream)
-        var telemetryListener: ((lat: Double, lng: Double, alt: Double, acc: Float, speed: Float, time: Long) -> Unit)? = null
+        var telemetryListener: ((lat: Double, lng: Double, alt: Double, acc: Float, speed: Float, time: Long, distanceM: Double) -> Unit)? = null
     }
 
     private lateinit var locationManager: LocationManager
@@ -100,7 +100,10 @@ class GpsLoggingService : Service(), LocationListener {
     // Telemetry accumulators
     private var totalDistanceMeters: Double = 0.0
     private var lastLocation: Location? = null      // last accepted fix (speed / stop detection)
-    private var lastStoredLocation: Location? = null // last fix written to the DB (distance filter)
+    // Last point written to the DB, as stored (Kalman-filtered). Distance is measured between
+    // stored points, so the live total equals any total rebuilt from the points table.
+    private var lastStoredLat: Double = Double.NaN
+    private var lastStoredLng: Double = Double.NaN
 
     // GPS polling state
     private var baseIntervalMs: Long = 1000L
@@ -214,7 +217,11 @@ class GpsLoggingService : Service(), LocationListener {
         isWatchdogFallbackActive = false
         lastLocationFixTimestampMs = System.currentTimeMillis()
         lastLocation = null
-        lastStoredLocation = null
+        // Continue from the last stored point: a gap covered while paused is then counted live
+        // exactly as getAccumulatedDistanceMeters / DbService.trackDistanceKm count it later.
+        val lastStored = dbHelper.getLastPoint(sessionId)
+        lastStoredLat = lastStored?.first ?: Double.NaN
+        lastStoredLng = lastStored?.second ?: Double.NaN
         consecutiveStationaryTicks = 0
         isStationaryMode = false
         // The DB flag is shared with the Flutter HUD so only one side ever sounds the alarm.
@@ -444,20 +451,22 @@ class GpsLoggingService : Service(), LocationListener {
             speedMps
         )
 
-        // 4. Minimum distance between stored points (filters stationary jitter, saves storage).
-        val lastStored = lastStoredLocation
-        if (lastStored != null) {
-            val stepDistMeters = location.distanceTo(lastStored).toDouble()
+        // 4. Minimum distance between stored points (filters stationary jitter, saves storage),
+        //    and distance accumulation (drift filter: 0.2 m/s and 0.5 m), both on stored coordinates.
+        if (!lastStoredLat.isNaN()) {
+            val step = FloatArray(1)
+            Location.distanceBetween(lastStoredLat, lastStoredLng, filteredLat, filteredLng, step)
+            val stepDistMeters = step[0].toDouble()
             if (minDistanceMeters > 0f && stepDistMeters < minDistanceMeters) {
                 checkTurnBackThreshold()
                 return
             }
-            // Distance accumulation (filter stationary drift: 0.2 m/s = 0.72 km/h)
             if (speedMps > 0.2 && stepDistMeters > 0.5) {
                 totalDistanceMeters += stepDistMeters
             }
         }
-        lastStoredLocation = location
+        lastStoredLat = filteredLat
+        lastStoredLng = filteredLng
 
         // 5. True MSL Altitude calculation (corrects WGS 84 ellipsoidal height)
         val mslAltitude = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && location.hasMslAltitude()) {
@@ -488,7 +497,8 @@ class GpsLoggingService : Service(), LocationListener {
             mslAltitude,
             location.accuracy,
             speedMps.toFloat(),
-            location.time
+            location.time,
+            totalDistanceMeters
         )
 
         // 8. Asymmetric Fatigue Turn-Back Logic

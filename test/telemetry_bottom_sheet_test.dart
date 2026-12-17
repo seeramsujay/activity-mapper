@@ -13,7 +13,6 @@ void main() {
     addTearDown(() => tester.view.resetPhysicalSize());
 
     bool pauseTapped = false;
-    bool finishTapped = false;
     bool markerTapped = false;
 
     await tester.pumpWidget(
@@ -58,7 +57,7 @@ void main() {
                       altitudeMeters: 120),
                 ],
                 onTogglePause: () => pauseTapped = true,
-                onFinish: () => finishTapped = true,
+                onFinish: () {},
                 onAddWaypoint: () => markerTapped = true,
                 brightness: Brightness.dark,
                 accentColor: Colors.blue,
@@ -103,5 +102,51 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.text('LAP SPLITS'), findsOneWidget);
+  });
+
+  Widget sheet({VoidCallback? onOpenComms, required VoidCallback onFinish}) => MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            children: [
+              TelemetryBottomSheet(
+                currentSpeedMps: 3.0,
+                avgSpeedMps: 3.0,
+                maxSpeedMps: 4.0,
+                distanceKm: 1.0,
+                elapsed: const Duration(minutes: 5),
+                altitude: 10.0,
+                totalAscent: 0.0,
+                totalDescent: 0.0,
+                activityType: 'run',
+                isSpeedMode: false,
+                isPaused: false,
+                graphPoints: const [],
+                onTogglePause: () {},
+                onFinish: onFinish,
+                onAddWaypoint: () {},
+                onOpenComms: onOpenComms,
+                brightness: Brightness.dark,
+                accentColor: Colors.blue,
+              ),
+            ],
+          ),
+        ),
+      );
+
+  testWidgets('group comms button shows only with a callback, and FINISH calls onFinish', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() => tester.view.resetPhysicalSize());
+
+    var finished = false;
+    await tester.pumpWidget(sheet(onFinish: () => finished = true));
+    expect(find.byTooltip('Group comms'), findsNothing);
+    await tester.tap(find.text('FINISH'));
+    expect(finished, isTrue);
+
+    var opened = false;
+    await tester.pumpWidget(sheet(onOpenComms: () => opened = true, onFinish: () {}));
+    await tester.tap(find.byTooltip('Group comms'));
+    expect(opened, isTrue);
   });
 }

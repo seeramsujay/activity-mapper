@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
-import '../services/strava_service.dart';
 import '../services/export_service.dart';
+import '../services/platform_service.dart';
 
-/// Modal dialog providing 1-tap direct upload to Strava.
+/// Strava hand-off: saves the activity as a TCX file and opens Strava's web upload page.
+///
+/// Direct API upload needs OAuth with a client secret held on a server, which this serverless
+/// app does not have, so the user uploads the saved file themselves (two taps).
 class StravaUploadDialog extends StatefulWidget {
   final int sessionId;
   final String activityName;
@@ -15,81 +18,61 @@ class StravaUploadDialog extends StatefulWidget {
     required this.activityType,
   });
 
+  /// Strava's manual file upload page (accepts GPX, TCX and FIT).
+  static const String stravaUploadUrl = 'https://www.strava.com/upload/select';
+
   @override
   State<StravaUploadDialog> createState() => _StravaUploadDialogState();
 }
 
 class _StravaUploadDialogState extends State<StravaUploadDialog> {
-  late TextEditingController _nameController;
-  late TextEditingController _descController;
-  late String _selectedType;
-  bool _isCommute = false;
-  bool _isTrainer = false;
-  bool _isUploading = false;
-  String? _statusMessage;
-  bool _uploadSuccess = false;
+  bool _isSaving = false;
+  String? _savedLocation;
+  String? _error;
 
-  @override
-  void initState() {
-    super.initState();
-    _nameController = TextEditingController(text: widget.activityName);
-    _descController = TextEditingController(text: 'Recorded offline with TurnBack Endurance Tracker.');
-    _selectedType = widget.activityType;
-  }
-
-  @override
-  void dispose() {
-    _nameController.dispose();
-    _descController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _performUpload() async {
+  Future<void> _saveTcx() async {
     setState(() {
-      _isUploading = true;
-      _statusMessage = 'Generating TCX telemetry package...';
+      _isSaving = true;
+      _error = null;
     });
-
     try {
-      // 1. Generate TCX payload for highest data fidelity (HR, Cadence, Elevation)
-      final tcxString = await ExportService.instance.generateTcxString(
-        widget.sessionId,
-        _nameController.text.trim(),
+      // TCX keeps per-point distance and the sport type, which Strava imports cleanly.
+      final file = await ExportService.instance.exportSingleFormat(
+        sessionId: widget.sessionId,
+        activityName: widget.activityName,
+        format: 'tcx',
       );
-
-      final result = await StravaService.instance.uploadActivity(
-        fileContent: tcxString,
-        fileName: 'turnback_${widget.sessionId}.tcx',
-        activityName: _nameController.text.trim(),
-        activityType: _selectedType,
-        description: _descController.text.trim(),
-        isCommute: _isCommute,
-        isTrainer: _isTrainer,
-      );
-
-      if (mounted) {
-        setState(() {
-          _isUploading = false;
-          _uploadSuccess = result.success;
-          _statusMessage = result.success
-              ? (result.statusMessage ?? 'Uploaded to Strava successfully!')
-              : (result.error ?? 'Upload failed.');
-        });
-      }
+      final dest = await PlatformService.instance.saveFileToDownloads(file.path);
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        if (dest != null) {
+          _savedLocation = dest;
+        } else {
+          // Also reached when the user cancels the iOS Files picker.
+          _error = 'TCX file not saved. You can also use "Quick Share GPX File" from the track menu.';
+        }
+      });
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isUploading = false;
-          _uploadSuccess = false;
-          _statusMessage = 'Upload error: $e';
-        });
-      }
+      if (!mounted) return;
+      setState(() {
+        _isSaving = false;
+        _error = 'Could not create the TCX file: $e';
+      });
+    }
+  }
+
+  Future<void> _openStrava() async {
+    final opened = await PlatformService.instance.openUrl(StravaUploadDialog.stravaUploadUrl);
+    if (!opened && mounted) {
+      setState(() => _error = 'Could not open a browser. Visit strava.com/upload on any device.');
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final saved = _savedLocation != null;
 
     return Dialog(
       backgroundColor: theme.scaffoldBackgroundColor,
@@ -116,10 +99,8 @@ class _StravaUploadDialogState extends State<StravaUploadDialog> {
                       ),
                       const SizedBox(width: 10),
                       Text(
-                        'Strava Direct Upload',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
+                        'Send to Strava',
+                        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                       ),
                     ],
                   ),
@@ -129,126 +110,50 @@ class _StravaUploadDialogState extends State<StravaUploadDialog> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              const Text(
+                '1. Save this activity as a TCX file.\n2. Open Strava\'s upload page and choose that file.',
+                style: TextStyle(fontSize: 13, height: 1.5),
+              ),
               const SizedBox(height: 16),
-              if (_uploadSuccess) ...[
-                Center(
-                  child: Column(
-                    children: [
-                      const Icon(Icons.check_circle, color: Colors.green, size: 48),
-                      const SizedBox(height: 12),
-                      Text(
-                        _statusMessage ?? 'Activity Uploaded!',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Your track, pace, and metrics are synced to Strava.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                      const SizedBox(height: 20),
-                      ElevatedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        child: const Text('Close'),
-                      ),
-                    ],
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _isSaving ? null : _saveTcx,
+                  icon: _isSaving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                      : Icon(saved ? Icons.check_circle : Icons.download),
+                  label: Text(saved ? 'TCX saved' : 'Save TCX file'),
+                ),
+              ),
+              if (saved)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    'Saved: $_savedLocation',
+                    style: TextStyle(fontSize: 11, color: theme.textTheme.bodySmall?.color),
                   ),
                 ),
-              ] else ...[
-                TextField(
-                  controller: _nameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Activity Name',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _openStrava,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFFC4C02),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
+                  icon: const Icon(Icons.open_in_new),
+                  label: const Text('Open strava.com/upload', style: TextStyle(fontWeight: FontWeight.bold)),
                 ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: ['run', 'ride', 'walk', 'hike'].contains(_selectedType.toLowerCase())
-                      ? _selectedType.toLowerCase()
-                      : 'run',
-                  decoration: const InputDecoration(
-                    labelText: 'Sport Type',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  items: const [
-                    DropdownMenuItem(value: 'run', child: Text('Run')),
-                    DropdownMenuItem(value: 'ride', child: Text('Ride / Cycling')),
-                    DropdownMenuItem(value: 'walk', child: Text('Walk')),
-                    DropdownMenuItem(value: 'hike', child: Text('Hike / Trek')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) setState(() => _selectedType = val);
-                  },
+              ),
+              if (_error != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: Text(_error!, style: const TextStyle(color: Colors.amber, fontSize: 12)),
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _descController,
-                  maxLines: 2,
-                  decoration: const InputDecoration(
-                    labelText: 'Description',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: CheckboxListTile(
-                        title: const Text('Commute', style: TextStyle(fontSize: 12)),
-                        value: _isCommute,
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        onChanged: (v) => setState(() => _isCommute = v ?? false),
-                      ),
-                    ),
-                    Expanded(
-                      child: CheckboxListTile(
-                        title: const Text('Trainer', style: TextStyle(fontSize: 12)),
-                        value: _isTrainer,
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        onChanged: (v) => setState(() => _isTrainer = v ?? false),
-                      ),
-                    ),
-                  ],
-                ),
-                if (_statusMessage != null && !_uploadSuccess)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(
-                      _statusMessage!,
-                      style: const TextStyle(color: Colors.amber, fontSize: 12),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: _isUploading ? null : _performUpload,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFC4C02),
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    child: _isUploading
-                        ? const Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
-                              SizedBox(width: 10),
-                              Text('Uploading to Strava...'),
-                            ],
-                          )
-                        : const Text('1-Tap Upload to Strava', style: TextStyle(fontWeight: FontWeight.bold)),
-                  ),
-                ),
-              ],
             ],
           ),
         ),

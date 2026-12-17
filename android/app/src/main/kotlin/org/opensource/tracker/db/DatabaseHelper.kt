@@ -147,6 +147,16 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         return totalActiveMs
     }
 
+    /** Latest stored (lat, lng) of a session, or null if it has no points yet. */
+    fun getLastPoint(sessionId: Int): Pair<Double, Double>? {
+        readableDatabase.rawQuery(
+            "SELECT lat, lng FROM points WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            return if (c.moveToFirst()) Pair(c.getDouble(0), c.getDouble(1)) else null
+        }
+    }
+
     /** True if either the Flutter HUD or this service already fired the turn-back alarm. */
     fun isTurnBackTriggered(sessionId: Int): Boolean {
         readableDatabase.rawQuery(
@@ -167,12 +177,15 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
         }
     }
 
-    /** Sums the stored track length so a restarted service resumes its distance counter. */
+    /**
+     * Sums the stored track length so a restarted service resumes its distance counter.
+     * Uses the same drift filter as live accumulation (speed > 0.2 m/s and step > 0.5 m).
+     */
     fun getAccumulatedDistanceMeters(sessionId: Int): Double {
         val result = FloatArray(1)
         var total = 0.0
         readableDatabase.rawQuery(
-            "SELECT lat, lng FROM points WHERE session_id = ? ORDER BY timestamp ASC",
+            "SELECT lat, lng, speed FROM points WHERE session_id = ? ORDER BY timestamp ASC",
             arrayOf(sessionId.toString())
         ).use { c ->
             var prevLat = Double.NaN
@@ -180,9 +193,10 @@ class DatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME
             while (c.moveToNext()) {
                 val lat = c.getDouble(0)
                 val lng = c.getDouble(1)
+                val speed = c.getDouble(2)
                 if (!prevLat.isNaN()) {
                     Location.distanceBetween(prevLat, prevLng, lat, lng, result)
-                    total += result[0]
+                    if (speed > 0.2 && result[0] > 0.5f) total += result[0]
                 }
                 prevLat = lat
                 prevLng = lng
