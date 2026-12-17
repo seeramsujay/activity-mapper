@@ -3,6 +3,8 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'workout_summary_screen.dart';
+import '../models/location_point.dart';
+import '../models/waypoint.dart';
 import '../services/adaptive_pacing_service.dart';
 import '../services/ble_sensor_service.dart';
 import '../services/db_service.dart';
@@ -17,6 +19,7 @@ import '../services/p2p_mesh_service.dart';
 import '../widgets/musicolet_4x1_widget.dart';
 import '../widgets/interactive_telemetry_graph.dart';
 import '../widgets/vector_map_view.dart';
+import '../widgets/telemetry_bottom_sheet.dart';
 import '../widgets/telemetry_chart.dart';
 import '../widgets/mesh_radar_widget.dart';
 import '../widgets/colab_comms_sheet.dart';
@@ -56,6 +59,8 @@ class _HudScreenState extends State<HudScreen> {
 
   // Telemetry list
   final List<Point<double>> _points = [];
+  final List<LocationPoint> _telemetryPoints = [];
+  final List<Waypoint> _waypoints = [];
   final List<TelemetrySample> _chartSamples = [];
 
   // Real-time metrics
@@ -97,6 +102,13 @@ class _HudScreenState extends State<HudScreen> {
   int _consecutivePaceTicks = 0;
   int _adaptiveHysteresisTicks = 5;
   static const double _speedThresholdMps = 5.0; // 18 km/h
+
+  List<SplitLap> get _liveSplits {
+    if (_telemetryPoints.length < 2) return const [];
+    return ExerciseStatsService.computeSplits(
+      _telemetryPoints.map((p) => p.toMap()).toList(),
+    );
+  }
 
   double get _liveCalories => ExerciseStatsService.calculateCaloriesBurnt(
     activityType: widget.activityType,
@@ -145,6 +157,12 @@ class _HudScreenState extends State<HudScreen> {
   StreamSubscription<BleSensorData>? _bleSensorSub;
   bool _isOledDimmed = false;
   Timer? _inactivityTimer;
+
+  /// Blanks the OLED screen at once (the battery-saver button); any touch wakes it again.
+  void _toggleOledDimming() {
+    _inactivityTimer?.cancel();
+    setState(() => _isOledDimmed = !_isOledDimmed);
+  }
 
   void _resetInactivityTimer() {
     _inactivityTimer?.cancel();
@@ -662,6 +680,9 @@ class _HudScreenState extends State<HudScreen> {
               ((p['lat'] ?? 0.0) as num).toDouble(),
               ((p['lng'] ?? 0.0) as num).toDouble(),
             )));
+      _telemetryPoints
+        ..clear()
+        ..addAll(storedPoints.map((p) => LocationPoint.fromMap(p)));
       _chartSamples
         ..clear()
         ..addAll(samples);
@@ -680,6 +701,14 @@ class _HudScreenState extends State<HudScreen> {
         _returnRemainingKm = _returnPath!.remainingKm(last.x, last.y);
       }
     });
+    final storedWaypoints = await dbHelper.getWaypoints(widget.sessionId);
+    if (mounted) {
+      setState(() {
+        _waypoints
+          ..clear()
+          ..addAll(storedWaypoints);
+      });
+    }
     _finishHistoryLoad(lastStoredTs);
 
     if (_turnBackTriggered) {
@@ -824,6 +853,15 @@ class _HudScreenState extends State<HudScreen> {
       }
 
       _points.add(Point(lat, lng));
+      _telemetryPoints.add(LocationPoint(
+        sessionId: widget.sessionId,
+        timestamp: DateTime.now(),
+        lat: lat,
+        lng: lng,
+        altitude: alt,
+        accuracy: acc,
+        speed: speed,
+      ));
       if (_isReturning) {
         _markTurnaround();
         _returnRemainingKm = _returnPath?.remainingKm(lat, lng) ?? 0.0;
@@ -974,6 +1012,8 @@ class _HudScreenState extends State<HudScreen> {
               // 1. Fullscreen Vector Tile Map Canvas (>90% screen area)
               VectorMapView(
                 points: _points,
+                telemetryPoints: _telemetryPoints,
+                waypoints: _waypoints,
                 brightness: brightness,
                 isReturning: _isReturning,
                 returnPathRemainingKm: _returnRemainingKm,
@@ -1006,13 +1046,54 @@ class _HudScreenState extends State<HudScreen> {
                   currentLng: _points.isNotEmpty ? _points.last.y : 0.0,
                 ),
 
-              // 6. Collapsed Floating Bottom Control Bar (Heavy-Glove >=68dp touch targets)
-              _buildCollapsedBottomControlBar(
-                textColor: textColor,
-                cardBg: cardBg,
-                borderColor: borderColor,
+              // 6. Expandable Draggable Telemetry Bottom Sheet (Geo Tracker / Apple Maps style)
+              TelemetryBottomSheet(
+                currentSpeedMps: _currentSpeed,
+                avgSpeedMps: _avgSpeed,
+                maxSpeedMps: _maxSpeed,
+                distanceKm: _distanceKm,
+                elapsed: _elapsed,
+                movingDuration: _elapsed,
+                splits: _liveSplits,
+                altitude: _altitude,
+                totalAscent: _totalAscent,
+                totalDescent: _totalDescent,
+                activityType: widget.activityType,
+                isSpeedMode: _isSpeedMode,
+                isPaused: _isPaused,
+                isReturning: _isReturning,
+                remainingReturnDuration: Duration(
+                  seconds: _isReturning ? remainingTotalSeconds : remainingOutboundSeconds,
+                ),
+                graphPoints: _chartSamples.map((s) => GraphPoint(
+                  distanceKm: s.distanceKm,
+                  elapsedSeconds: s.elapsedSeconds,
+                  speedKmh: s.speedKmh,
+                  altitudeMeters: s.altitudeMeters,
+                  heartRateBpm: s.heartRateBpm,
+                  cadenceRpm: s.cadenceRpm,
+                )).toList(),
+                onTogglePause: () {
+                  if (_isPaused) {
+                    _showResumeOptionsDialog();
+                  } else {
+                    _pauseTracking();
+                  }
+                },
+                onFinish: _showFinishConfirmDialog,
+                onAddWaypoint: _showAddWaypointDialog,
+                onToggleOled: _toggleOledDimming,
+                onOpenComms: PlatformService.isColabMode && P2pMeshService.instance.isActive
+                    ? () => ColabCommsSheet.show(
+                          context,
+                          currentLat: _points.isNotEmpty ? _points.last.x : 0.0,
+                          currentLng: _points.isNotEmpty ? _points.last.y : 0.0,
+                        )
+                    : null,
+                onToggleGoogleMaps: _toggleGoogleMapsMode,
+                googleMapsMode: _googleMapsMode,
+                brightness: brightness,
                 accentColor: accentColor,
-                isDark: isDark,
               ),
 
               // 7. OLED Battery Saver: pure-black screen (pixels off) until touched
@@ -1355,206 +1436,6 @@ class _HudScreenState extends State<HudScreen> {
             ],
           ),
         ),
-    );
-  }
-
-  Widget _buildCollapsedBottomControlBar({
-    required Color textColor,
-    required Color cardBg,
-    required Color borderColor,
-    required Color accentColor,
-    required bool isDark,
-  }) {
-    return Positioned(
-      bottom: 16,
-      left: 16,
-      right: 16,
-      child: SafeArea(
-        top: false,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: (isDark ? const Color(0xFF14171C) : Colors.white).withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: borderColor, width: 1.5),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              // 1. STATS & GRAPHS Button (68dp x 68dp touch target)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: () {
-                    HapticFeedback.selectionClick();
-                    _openStatsAndGraphsModal(context);
-                  },
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: accentColor.withValues(alpha: 0.4)),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.bar_chart_rounded, color: accentColor, size: 24),
-                        const SizedBox(height: 2),
-                        Text(
-                          'STATS',
-                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: accentColor, letterSpacing: 0.5),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 2. Google Maps Passive Piggyback Toggle (Heavy-Glove >=68dp touch target)
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(16),
-                  onTap: _toggleGoogleMapsMode,
-                  child: Container(
-                    constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: _googleMapsMode
-                          ? const Color(0xFF10B981).withValues(alpha: 0.18)
-                          : (isDark ? Colors.white.withValues(alpha: 0.05) : Colors.black.withValues(alpha: 0.04)),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: _googleMapsMode ? const Color(0xFF10B981) : borderColor,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          _googleMapsMode ? Icons.battery_charging_full_rounded : Icons.navigation_outlined,
-                          color: _googleMapsMode ? const Color(0xFF10B981) : textColor.withValues(alpha: 0.7),
-                          size: 24,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _googleMapsMode ? 'G-MAPS' : 'GPS',
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w900,
-                            color: _googleMapsMode ? const Color(0xFF10B981) : textColor.withValues(alpha: 0.7),
-                            letterSpacing: 0.4,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 2. Colab COMMS Button (if Colab active, 68dp touch target)
-              if (PlatformService.isColabMode && P2pMeshService.instance.isActive) ...[
-                Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(16),
-                    onTap: () {
-                      HapticFeedback.heavyImpact();
-                      ColabCommsSheet.show(
-                        context,
-                        currentLat: _points.isNotEmpty ? _points.last.x : 0.0,
-                        currentLng: _points.isNotEmpty ? _points.last.y : 0.0,
-                      );
-                    },
-                    child: Container(
-                      constraints: const BoxConstraints(minWidth: 68, minHeight: 68),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: const Color(0xFF10B981)),
-                      ),
-                      child: const Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(Icons.campaign_rounded, color: Color(0xFF10B981), size: 24),
-                          SizedBox(height: 2),
-                          Text(
-                            'COMMS',
-                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w900, color: Color(0xFF10B981), letterSpacing: 0.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-
-              // 3. Pause / Resume Button (68dp min height)
-              Expanded(
-                child: SizedBox(
-                  height: 68,
-                  child: OutlinedButton.icon(
-                    icon: Icon(_isPaused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 26),
-                    label: Text(
-                      _isPaused ? 'RESUME' : 'PAUSE',
-                      style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8, fontSize: 13),
-                    ),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: textColor,
-                      side: BorderSide(color: borderColor, width: 1.5),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                    ),
-                    onPressed: () {
-                      HapticFeedback.heavyImpact();
-                      if (_isPaused) {
-                        _showResumeOptionsDialog();
-                      } else {
-                        _pauseTracking();
-                      }
-                    },
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // 4. Finish Button (68dp min height)
-              Expanded(
-                child: SizedBox(
-                  height: 68,
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.stop_rounded, size: 26),
-                    label: const Text(
-                      'FINISH',
-                      style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 0.8, fontSize: 13),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                      elevation: 0,
-                    ),
-                    onPressed: _showFinishConfirmDialog,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -1972,6 +1853,115 @@ class _HudScreenState extends State<HudScreen> {
               child: const Text('FINISH & SAVE', style: TextStyle(fontWeight: FontWeight.w900)),
             ),
           ],
+        );
+      },
+    );
+  }
+
+  void _showAddWaypointDialog() {
+    HapticFeedback.selectionClick();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textColor = isDark ? Colors.white : const Color(0xFF111827);
+    final bg = isDark ? const Color(0xFF14171C) : Colors.white;
+    final textController = TextEditingController();
+    String selectedCategory = 'Pin';
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (dialogCtx, setDialogState) {
+            return AlertDialog(
+              backgroundColor: bg,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              title: Row(
+                children: [
+                  const Icon(Icons.add_location_alt_rounded, color: Color(0xFF10B981)),
+                  const SizedBox(width: 8),
+                  Text('DROP WAYPOINT', style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16, color: textColor)),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Drop a waypoint at your current GPS coordinates:',
+                    style: TextStyle(fontSize: 12, color: textColor.withValues(alpha: 0.7)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: textController,
+                    autofocus: true,
+                    style: TextStyle(color: textColor),
+                    decoration: InputDecoration(
+                      hintText: 'e.g. Water Spring, Scenic View',
+                      hintStyle: TextStyle(color: textColor.withValues(alpha: 0.4)),
+                      filled: true,
+                      fillColor: isDark ? const Color(0xFF1E232B) : const Color(0xFFF3F4F6),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    children: ['Water', 'View', 'Camp', 'Hazard', 'Pin'].map((cat) {
+                      final isSelected = selectedCategory == cat;
+                      return ChoiceChip(
+                        label: Text(cat),
+                        selected: isSelected,
+                        onSelected: (_) => setDialogState(() => selectedCategory = cat),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text('CANCEL', style: TextStyle(color: textColor.withValues(alpha: 0.6))),
+                ),
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF10B981),
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: () async {
+                    final name = textController.text.trim().isEmpty ? selectedCategory : textController.text.trim();
+                    Navigator.pop(ctx);
+                    final wp = Waypoint(
+                      sessionId: widget.sessionId,
+                      timestamp: DateTime.now(),
+                      lat: _points.isNotEmpty ? _points.last.x : 0.0,
+                      lng: _points.isNotEmpty ? _points.last.y : 0.0,
+                      altitude: _altitude > 0 ? _altitude : null,
+                      name: name,
+                      category: selectedCategory.toLowerCase(),
+                    );
+                    await DbService.instance.insertWaypoint(wp);
+                    if (mounted) {
+                      setState(() => _waypoints.add(wp));
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Row(
+                            children: [
+                              const Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+                              const SizedBox(width: 8),
+                              Text('Waypoint "$name" marked!'),
+                            ],
+                          ),
+                          behavior: SnackBarBehavior.floating,
+                          backgroundColor: const Color(0xFF10B981),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('SAVE WAYPOINT', style: TextStyle(fontWeight: FontWeight.w900)),
+                ),
+              ],
+            );
+          },
         );
       },
     );
