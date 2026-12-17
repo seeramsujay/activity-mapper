@@ -15,8 +15,16 @@ class PlatformService {
 
   PlatformService._init();
 
-  /// Returns true if the build is running the Colab P2P flavor.
-  static bool get isColabMode => appFlavor == 'colab';
+  static bool? _colabOverride;
+
+  /// Set once by the entry point (see `runTurnBackApp`), so every screen agrees on whether the
+  /// collaboration features (P2P mesh, Strava hand-off, online tiles) are on.
+  ///
+  /// `null` falls back to the Android build flavor (`--flavor colab`).
+  static void configureColab(bool? enabled) => _colabOverride = enabled;
+
+  /// The single switch for collaboration features.
+  static bool get isColabMode => _colabOverride ?? appFlavor == 'colab';
 
   /// Returns true if the build is running the pure Offline flavor.
   static bool get isOfflineMode => !isColabMode;
@@ -32,6 +40,9 @@ class PlatformService {
       return granted ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -42,6 +53,9 @@ class PlatformService {
           .invokeMethod<bool>('requestPermissions');
       return granted ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -77,6 +91,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException catch (e) {
       debugPrint("Failed to start tracking service: ${e.message}");
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -122,6 +139,9 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to set Google Maps mode: ${e.message}");
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -134,6 +154,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException catch (e) {
       debugPrint("Failed to stop tracking service: ${e.message}");
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -148,6 +171,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -159,6 +185,9 @@ class PlatformService {
       });
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -172,6 +201,9 @@ class PlatformService {
       return success ?? false;
     } on PlatformException {
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -183,6 +215,9 @@ class PlatformService {
       });
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }
@@ -198,6 +233,9 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to share file: ${e.message}");
       return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return false;
     }
   }
 
@@ -211,6 +249,21 @@ class PlatformService {
     } on PlatformException catch (e) {
       debugPrint("Failed to save to downloads: ${e.message}");
       return null;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
+      return null;
+    }
+  }
+
+  /// Opens an https URL in the system browser. Returns false if no app could open it.
+  Future<bool> openUrl(String url) async {
+    try {
+      final bool? success = await _controlChannel.invokeMethod<bool>('openUrl', {'url': url});
+      return success ?? false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 
@@ -220,6 +273,9 @@ class PlatformService {
       final bool? success = await _controlChannel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
       return success ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      // Not implemented on this platform (e.g. an Android-only feature on iOS).
       return false;
     }
   }

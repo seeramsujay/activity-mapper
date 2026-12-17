@@ -301,7 +301,7 @@ class TrackingService :
     }
 
     fun pauseTracking() {
-        if (!_isTracking.value || _isPaused.value) return
+        if (!_isTracking.value || _isPaused.value || finishInProgress.get()) return
         _isPaused.value = true
         breakStartTimeMs = System.currentTimeMillis()
         wal?.appendBreak()
@@ -316,7 +316,7 @@ class TrackingService :
     }
 
     fun resumeTracking() {
-        if (!_isTracking.value || !_isPaused.value) return
+        if (!_isTracking.value || !_isPaused.value || finishInProgress.get()) return
         _isPaused.value = false
         if (breakStartTimeMs > 0L) {
             totalBreakDurationMs += (System.currentTimeMillis() - breakStartTimeMs)

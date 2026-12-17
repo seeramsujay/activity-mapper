@@ -1,4 +1,3 @@
-import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/exercise_stats_service.dart';
@@ -31,6 +30,8 @@ class TelemetryBottomSheet extends StatefulWidget {
   final VoidCallback onFinish;
   final VoidCallback onAddWaypoint;
   final VoidCallback? onToggleOled;
+  /// Opens the group-mesh comms sheet; the button shows only when this is set.
+  final VoidCallback? onOpenComms;
   final VoidCallback? onToggleGoogleMaps;
   final bool googleMapsMode;
   final Brightness brightness;
@@ -58,6 +59,7 @@ class TelemetryBottomSheet extends StatefulWidget {
     required this.onFinish,
     required this.onAddWaypoint,
     this.onToggleOled,
+    this.onOpenComms,
     this.onToggleGoogleMaps,
     this.googleMapsMode = false,
     required this.brightness,
@@ -407,6 +409,27 @@ class _TelemetryBottomSheetState extends State<TelemetryBottomSheet> {
           ),
         ),
         const SizedBox(width: 8),
+
+        // Group mesh comms button (colab flavor, while the mesh is active)
+        if (widget.onOpenComms != null) ...[
+          IconButton(
+            tooltip: 'Group comms',
+            style: IconButton.styleFrom(
+              backgroundColor: surfaceBg,
+              side: BorderSide(color: borderColor),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14)),
+              padding: const EdgeInsets.all(12),
+            ),
+            icon: const Icon(Icons.campaign_rounded,
+                size: 20, color: Color(0xFF10B981)),
+            onPressed: () {
+              HapticFeedback.heavyImpact();
+              widget.onOpenComms?.call();
+            },
+          ),
+          const SizedBox(width: 8),
+        ],
 
         // OLED Dimmer button
         if (widget.onToggleOled != null) ...[

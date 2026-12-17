@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TurnBack</string>
+    <string name="tracking_channel_name">Live tracking</string>
+    <string name="tracking_channel_description">Live tracking telemetry and turn-back safety alerts</string>
+</resources>

@@ -1,0 +1,18 @@
+# Build output and IDE state. gradlew, gradlew.bat and gradle/wrapper/ ARE committed:
+# a fresh clone must build with ./gradlew and nothing else installed but a JDK + Android SDK.
+/.gradle/
+/build/
+/app/build/
+/captures/
+/.idea/
+*.iml
+.kotlin/
+.cxx/
+
+# Machine-specific
+/local.properties
+
+# Release signing secrets: never commit
+/key.properties
+*.keystore
+*.jks

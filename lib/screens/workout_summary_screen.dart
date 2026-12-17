@@ -56,7 +56,6 @@ class _WorkoutSummaryScreenState extends State<WorkoutSummaryScreen> with Single
     final db = DbService.instance;
     final session = await db.getSession(widget.sessionId);
     final points = await db.getPoints(widget.sessionId);
-    final telemetryPts = points.map((p) => LocationPoint.fromMap(p)).toList();
 
     if (session != null) {
       final start = session['start_time'] as int;

@@ -10,6 +10,13 @@ class BleSensorData {
   final String deviceName;
   final bool isConnected;
 
+  /// True for generated demo values (no physical sensor). Demo data is shown in the HUD but
+  /// never recorded into a workout's charts or stats.
+  final bool isSimulated;
+
+  /// True only for readings from a real, connected sensor.
+  bool get isLive => isConnected && !isSimulated;
+
   const BleSensorData({
     this.heartRateBpm = 0,
     this.cadenceRpm = 0,
@@ -17,12 +24,15 @@ class BleSensorData {
     this.batteryPct = 100.0,
     this.deviceName = 'Disconnected',
     this.isConnected = false,
+    this.isSimulated = false,
   });
 }
 
-/// Service managing Bluetooth Low Energy (BLE) peripheral discovery and GATT profile parsing.
+/// Bluetooth Low Energy (BLE) sensor parsing, plus a demo-data generator.
 ///
-/// Implements standard Bluetooth SIG Profiles:
+/// There is no BLE transport yet (no Bluetooth plugin is bundled), so the only data source is
+/// [startSimulation], which is flagged [BleSensorData.isSimulated]. The GATT parsers below are
+/// ready for a real transport and cover the standard Bluetooth SIG profiles:
 /// - Heart Rate Service (`0x180D` / Measurement `0x2A37`)
 /// - Cycling Speed & Cadence (`0x1816` / CSC Measurement `0x2A5B`)
 /// - Cycling Power (`0x1818` / Measurement `0x2A63`)
@@ -84,8 +94,8 @@ class BleSensorService {
     return 0;
   }
 
-  /// Starts sensor simulation for testing HR & Cadence without physical straps.
-  void startSimulation({String deviceName = 'Polar H10 (Simulated)'}) {
+  /// Starts generating demo HR & cadence values (no physical strap involved).
+  void startSimulation({String deviceName = 'Demo sensor (simulated)'}) {
     _simulationTimer?.cancel();
     _isSimulating = true;
     final rnd = Random();
@@ -104,6 +114,7 @@ class BleSensorService {
         batteryPct: 92.0,
         deviceName: deviceName,
         isConnected: true,
+        isSimulated: true,
       );
       _controller.add(_currentData);
     });

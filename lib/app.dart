@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'services/db_service.dart';
+import 'services/platform_service.dart';
 import 'services/settings_service.dart';
 import 'screens/setup_screen.dart';
 import 'screens/history_screen.dart';
@@ -9,8 +10,12 @@ import 'screens/settings_screen.dart';
 ///
 /// Loads persisted settings and opens the database before the first frame so the first screen
 /// renders with the user's theme and any in-progress session is visible on the dashboard.
-Future<void> runTurnBackApp({required String title, required bool isOfflineOnly}) async {
+///
+/// [colab] turns the collaboration features on or off for the whole app; `null` follows the
+/// Android build flavor. [isOfflineOnly] always wins and forces them off.
+Future<void> runTurnBackApp({required String title, required bool isOfflineOnly, bool? colab}) async {
   WidgetsFlutterBinding.ensureInitialized();
+  PlatformService.configureColab(isOfflineOnly ? false : colab);
 
   try {
     await SettingsService.instance.loadSettings();

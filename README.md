@@ -93,6 +93,87 @@ app/src/main/java/org/opensource/tracker/
 
 See `AGENTS.md` for contributor conventions.
 
+## Flutter app (`lib/`)
+
+The Flutter version of TurnBack (Android and iOS) is still in this repository.
+
+### 🧪 Tests
+
+Run the whole suite (no device needed; database tests use a real SQLite engine via `sqflite_common_ffi`):
+
+```bash
+flutter test
+```
+
+| Suite | Covers |
+|---|---|
+| `test/session_control_service_test.dart` | Turn-back formula, pause/resume, continue/reset countdown, alarm de-duplication, crash recovery (mocked native channel) |
+| `test/db_service_test.dart` | Schema, foreign-key cascades, atomic clone/merge, turn-back flag, distance cache, legacy-DB migration |
+| `test/track_formats_test.dart` | GPX/TCX/KML well-formedness (parsed with `package:xml`), TCX units and sport, GeoJSON, CSV, elevation gain, tile cache keys |
+| `test/colab_p2p_test.dart` | AES-256-GCM mesh encryption (nonce reuse, tamper detection), URI handshake, models |
+| `test/turnback_math_test.dart` | RDP decimation, hysteresis, reference-route navigation (out-and-back matching, jitter-free cues, off-route) |
+| `test/units_and_cache_test.dart` | Metric / imperial formatting, legacy tile-cache migration, mesh QR rendezvous guard |
+| `test/adaptive_pacing_test.dart`, `test/future_features_test.dart` | Pacing, Kalman / Savitzky-Golay, BLE parsers |
+| `test/track_magic_sheet_test.dart`, `test/strava_relive_test.dart` | Feed card & action sheet widgets, Strava (no credentials ⇒ explicit failure), Relive GPX |
+| `test/distance_filter_test.dart`, `test/return_path_test.dart` | Drift-filtered distance shared by HUD / history / native, return-leg distance to start |
+
+CI (`.github/workflows/flutter-ci.yml`) runs `flutter analyze`, `flutter test` and a debug APK build of both flavors on every push and pull request.
+
+---
+
+### 📍 Platform & Feature Status
+
+| Feature | Android | iOS |
+|---|---|---|
+| Recording, background tracking, turn-back alarm | ✅ Native foreground service | ✅ CoreLocation background mode (alarm via sound, haptic and local notification) |
+| Crash / kill recovery | ✅ START_STICKY restart | ✅ Resumed by the HUD on reopen |
+| Exports (GPX, TCX, KML, GeoJSON, CSV, ZIP) | ✅ Share sheet + Downloads/TurnBack | ✅ Share sheet + Save to Files |
+| Strava | ✅ Save TCX, then upload at strava.com (no direct API upload: it needs a server-held OAuth secret) | ✅ Same |
+| Heart rate / cadence sensors (BLE) | ⚠️ Demo data only; Bluetooth pairing not implemented yet | ⚠️ Same |
+| Music control from the HUD, 30 Hz display cap | ✅ | ❌ No public iOS API |
+| Group mesh (colab) | ✅ `--flavor colab -t lib/main_colab.dart` | ❌ iOS builds use `lib/main.dart` (offline) |
+
+---
+
+### 📦 Build Instructions
+
+#### Android APKs (two flavors)
+Run `scripts/setup_development.sh` once (installs/locates Flutter and the Android SDK), then:
+```bash
+# Strict offline tracker
+flutter build apk --debug --flavor offline -t lib/main_offline.dart
+# Offline tracker + LAN/hotspot group mesh + Strava hand-off
+flutter build apk --debug --flavor colab -t lib/main_colab.dart
+```
+Android builds always need `--flavor`; for a debug run use `flutter run --flavor offline -t lib/main_offline.dart`. (A Flutter-level `default-flavor` is not set because iOS has no flavors.)
+Outputs: `build/app/outputs/flutter-apk/app-offline-debug.apk` and `app-colab-debug.apk`.
+
+For a signed release build, create a keystore and `android/key.properties` (both git-ignored):
+```properties
+storeFile=/absolute/path/to/turnback-release.jks
+storePassword=...
+keyAlias=turnback
+keyPassword=...
+```
+then `flutter build apk --release --flavor offline -t lib/main_offline.dart`. Without `key.properties`, release builds fall back to the debug key (fine for testing, not for publishing).
+
+#### Group mesh connectivity (colab flavor)
+Teammates on the same Wi-Fi or phone hotspot find each other automatically. Over mobile data, the host's QR carries its public endpoint (STUN); if a carrier NAT blocks the return path, the host taps **Scan a teammate's QR** on the joiner's phone to open it. All mesh packets are AES-256-GCM encrypted with the session key from the QR.
+
+---
+
+### 🤖 Headless Automation API (Tasker / Automation)
+
+Control the application headlessly via Android Broadcast Intents:
+
+| Action Intent | Intent Extras | Description |
+|---|---|---|
+| `org.opensource.tracker.START_ACTIVITY` | `duration_mins: int` (or `target_duration: int` seconds), `safety_buffer: double` (%), `activity_type: string` | Starts background tracking (ignored if a session is already active or paused) |
+| `org.opensource.tracker.STOP_ACTIVITY` | None | Stops tracking and marks the session completed |
+| `org.opensource.tracker.GET_CURRENT_STATS` | None | Replies with an `org.opensource.tracker.STATS_REPLY` broadcast: `is_running`, `session_id`, `elapsed_seconds`, `distance_km`, `points_logged`, `target_duration`, `safety_buffer` |
+
+> Android 12+ only allows starting the tracking service from the background when TurnBack is exempt from battery optimisation (the app asks for this exemption).
+
 ## License
 
 GNU Affero General Public License v3.0. See `LICENSE`.
